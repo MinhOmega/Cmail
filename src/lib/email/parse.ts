@@ -1,6 +1,6 @@
 import PostalMime from "postal-mime";
 import { formatPostalAddress, formatPostalAddressList } from "@/lib/email/address";
-import { normalizeMessageId, parseMessageIdList } from "@/lib/email/threading";
+import { parseMessageIdList } from "@/lib/email/threading";
 import { MIME_LIMITS, mimePreflightReason } from "@/lib/email/mime-preflight";
 import { normalizeAttachmentContent } from "@/lib/email/attachments";
 import { getLatestEmailContent, htmlToReadableText } from "@/lib/email/reply-content-utils";
@@ -51,7 +51,8 @@ export async function parseRawMime(raw: ArrayBuffer): Promise<ParsedEmail> {
 		ccAddr: formatPostalAddressList(email.cc, null),
 		bccAddr: formatPostalAddressList(email.bcc, null),
 		replyTo: formatPostalAddressList(email.replyTo, null),
-		inReplyTo: normalizeMessageId(email.inReplyTo),
+		// The header may list several ids; keep the last one (the closest parent).
+		inReplyTo: parseMessageIdList(email.inReplyTo).at(-1) ?? null,
 		references: parseMessageIdList(email.references),
 		date: date && !Number.isNaN(date.getTime()) ? date : null,
 		attachments: email.attachments.map((attachment, index) => ({
@@ -64,7 +65,16 @@ export async function parseRawMime(raw: ArrayBuffer): Promise<ParsedEmail> {
 	};
 }
 
+// The snippet only needs the head of the body; bounding the input bounds the work.
+const SNIPPET_SOURCE_CHARS = 20_000;
+
 export function buildSnippet(text: string | null, html: string | null, max = 200): string {
-	const source = getLatestEmailContent(text?.trim() || htmlToReadableText(html));
+	const raw = (text?.trim() || htmlToReadableText(html, true)).slice(0, SNIPPET_SOURCE_CHARS);
+	let source: string;
+	try {
+		source = getLatestEmailContent(raw);
+	} catch {
+		source = raw;
+	}
 	return source.replace(/\s+/g, " ").trim().slice(0, max);
 }

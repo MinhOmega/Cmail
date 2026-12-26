@@ -16,7 +16,6 @@ import { inboundMessageId } from "@/lib/email/inbound-id";
 import { extractVerificationCodeWithAI } from "@/lib/email/verification";
 import { getUnsubscribeUrlFromRawR2Key } from "@/lib/email/unsubscribe";
 import { resolveThreadId } from "@/lib/email/threading";
-import { normalizeMessageId } from "@/lib/email/thread-lookup";
 import type { SessionUser } from "@/lib/auth/types";
 import { analyzeSpam } from "@/lib/spam/engine";
 import { ExternalSpamIntelligenceProvider } from "@/lib/spam/providers/external";
@@ -64,14 +63,8 @@ export async function processInboundMessage(
 		return;
 	}
 
-	// A forward decision only reaches the queue when the rule keeps a copy; without a
-	// destination mailbox there is nothing to store.
-	if (decision.action === "forward" && !decision.keepCopy) {
-		console.info(`Forward ${payload.to} -> ${decision.forwardTo}`);
-		await dropRaw();
-		return;
-	}
-
+	// A forward decision reaches the queue when the rule keeps a copy or the forward
+	// failed; either way it is stored if there is a mailbox to store it in.
 	if (!decision.mailbox) {
 		await dropRaw();
 		return;
@@ -176,7 +169,7 @@ export async function processInboundMessage(
 			messageId: parsed.messageId,
 			inReplyTo: parsed.inReplyTo,
 			references: parsed.references,
-			senderAddress: getEmailAddress(fromAddr) || null,
+			senderAddress: getEmailAddress(fromAddr),
 		});
 	} catch (error) {
 		console.error("Inbound thread lookup failed", {
@@ -185,7 +178,8 @@ export async function processInboundMessage(
 			referenceCount: parsed.references.length,
 			error,
 		});
-		threadId = normalizeMessageId(parsed.messageId) ?? newId("thr");
+		// The supplied Message-ID could name an existing conversation we could not verify.
+		threadId = newId("thr");
 	}
 
 	const verificationCode = await extractVerificationCodeWithAI(env, parsed.subject, parsed.text);

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import type { AppDatabase } from "@/db";
 import { webhookDeliveries, webhooks } from "@/db/schema";
@@ -164,7 +164,7 @@ export async function processWebhookRetry(
 	env: CloudflareEnv,
 	message: WebhookRetryMessage,
 ): Promise<void> {
-	await runDelivery(env, message.deliveryId);
+	await runDelivery(env, message.deliveryId, { scheduled: true });
 }
 
 /**
@@ -174,7 +174,7 @@ export async function processWebhookRetry(
 export async function runDelivery(
 	env: CloudflareEnv,
 	deliveryId: string,
-	options?: { userId?: string },
+	options?: { userId?: string; scheduled?: boolean },
 ): Promise<{ status: WebhookDeliveryStatus } | null> {
 	const db = getDb(env);
 	const [delivery] = await db
@@ -187,6 +187,17 @@ export async function runDelivery(
 	const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, delivery.webhookId)).limit(1);
 	if (!hook) return null;
 	if (options?.userId && hook.userId !== options.userId) return null;
+	// A manual attempt may already have completed before the scheduled retry arrived.
+	if (options?.scheduled && delivery.status !== "retrying") return null;
+	// Retries queued before the webhook was switched off must not keep posting to it.
+	// A manual retry is still allowed; it is the operator asking for it.
+	if (options?.scheduled && !hook.enabled) {
+		await db
+			.update(webhookDeliveries)
+			.set({ status: "failed", error: "Webhook is disabled", nextRetryAt: null })
+			.where(and(eq(webhookDeliveries.id, delivery.id), eq(webhookDeliveries.status, "retrying")));
+		return { status: "failed" };
+	}
 
 	return { status: await attemptDelivery(env, db, hook, delivery) };
 }

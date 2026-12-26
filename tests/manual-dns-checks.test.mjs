@@ -10,6 +10,7 @@ const bundleDirectory = mkdtempSync(join(root, "node_modules", "cmail-dns-bundle
 await build({
 	stdin: {
 		contents: `
+			export { queryDns } from "./src/lib/dns-query.ts";
 			export { hasMx } from "./src/lib/domains/receiving-dns.ts";
 			export { auditDomainDns } from "./src/lib/domains/dns-audit.ts";
 		`,
@@ -26,10 +27,12 @@ await build({
 	alias: { "cloudflare:workers": "./server/runtime/cloudflare-workers.ts" },
 	logLevel: "silent",
 });
-const { hasMx, auditDomainDns } = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).href);
+const { queryDns, hasMx, auditDomainDns } = await import(pathToFileURL(join(bundleDirectory, "entry.mjs")).href);
 rmSync(bundleDirectory, { recursive: true, force: true });
 
 const manualDomain = { hostname: "example.com", zoneId: "manual" };
+
+const RR_TYPES = { A: 1, CNAME: 5, MX: 15, TXT: 16, AAAA: 28 };
 
 function answerDns(answers) {
 	const asked = [];
@@ -37,8 +40,10 @@ function answerDns(answers) {
 		const parsed = new URL(url);
 		const name = parsed.searchParams.get("name");
 		asked.push(name);
-		const data = answers[`${name}|${parsed.searchParams.get("type")}`];
-		return Response.json(data === undefined ? { Status: 3 } : { Status: 0, Answer: data.map((value) => ({ name, type: 0, TTL: 60, data: value })) });
+		const type = parsed.searchParams.get("type");
+		const data = answers[`${name}|${type}`];
+		// Real DoH answers carry the numeric RR type; queryDns keeps only the type it asked for.
+		return Response.json(data === undefined ? { Status: 3 } : { Status: 0, Answer: data.map((value) => ({ name, type: RR_TYPES[type], TTL: 60, data: value })) });
 	};
 	return asked;
 }
@@ -64,4 +69,13 @@ test("DKIM for a Resend domain is checked at Resend's selector when nothing else
 	assert.ok(asked.includes("resend._domainkey.example.com"));
 	const other = await auditDomainDns("example.com", view, "none");
 	assert.equal(other.dkim.status, "unknown");
+});
+
+
+test("an address query ignores the CNAME returned alongside its A record", async () => {
+	globalThis.fetch = async () => Response.json({ Status: 0, Answer: [
+		{ type: 5, data: "cdn.example.com." },
+		{ type: 1, data: "192.0.2.1" },
+	] });
+	assert.deepEqual(await queryDns("images.example.com", "A"), ["192.0.2.1"]);
 });

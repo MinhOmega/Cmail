@@ -168,7 +168,8 @@ export async function sendEmail(
 			cc,
 			bcc,
 			mailboxId: sender.mailboxId,
-			attachments: attachments.map(({ content: _content, ...attachment }) => attachment),
+			attachments: attachments.map(({ filename, type, contentId, disposition, storageId }) =>
+				({ filename, type, contentId, disposition, storageId })),
 		}),
 		scheduledAt,
 	});
@@ -405,11 +406,12 @@ export async function processOutboundQueue(
 		await enqueueScheduledDelivery(env, delivery, scheduledAt);
 		return;
 	}
+	// A failed storage read must leave the job queued for the next delivery attempt.
+	delivery.attachments = await loadMessageAttachmentContents(env, payload.messageId);
 	// Claim the job before delivering. Cancelling deletes only a job that is still
 	// "queued", so exactly one of cancel and delivery wins.
 	const claimed = await claimJob(db, payload.jobId);
 	if (!claimed.length) return;
-	delivery.attachments = await loadMessageAttachmentContents(env, payload.messageId);
 	await deliverEmail(env, delivery);
 }
 

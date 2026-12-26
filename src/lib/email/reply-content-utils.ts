@@ -9,12 +9,30 @@ import { normalizeEmailAddress } from "./address";
 const ORIGINAL_MESSAGE_RE = /^-{2,}\s*Original Message\s*-{2,}$/i;
 const UNDERSCORE_SEPARATOR_RE = /^_{8,}$/;
 const WROTE_RE = /^On\s+(.+?)\s+wrote:\s*$/i;
+const MAX_WROTE_LINE_LENGTH = 400;
+const MAX_QUOTE_DEPTH = 8;
 const HEADER_RE = /^(From|To|Cc|Subject|Date|Sent):\s*(.*)$/i;
+
+type ReplySplitContext = SplitReplyContentOptions & { depth: number };
+
+function isWroteLine(line: string): boolean {
+	const trimmed = line.trim();
+	return trimmed.length <= MAX_WROTE_LINE_LENGTH && WROTE_RE.test(trimmed);
+}
 
 export function splitRepliedEmailContent(
 	content: string | null | undefined,
 	options: SplitReplyContentOptions = {},
 ): ReplyContentParts {
+	return splitReplied(content, { ...options, depth: 0 });
+}
+
+function splitReplied(
+	content: string | null | undefined,
+	options: ReplySplitContext,
+): ReplyContentParts {
+	// Keep the remainder of deeply nested quotations as text instead of recursing forever.
+	if (options.depth >= MAX_QUOTE_DEPTH) return { latestContent: normalizeContent(content).trim(), quotedContent: [] };
 	const lines = normalizeContent(content).split("\n");
 	const originalMessageIndex = lines.findIndex((line) => ORIGINAL_MESSAGE_RE.test(line.trim()));
 	if (originalMessageIndex >= 0) {
@@ -26,7 +44,7 @@ export function splitRepliedEmailContent(
 		return splitSeparatorQuotedContent(lines, underscoreSeparatorIndex, options);
 	}
 
-	const wroteIndex = lines.findIndex((line) => WROTE_RE.test(line.trim()));
+	const wroteIndex = lines.findIndex(isWroteLine);
 	if (wroteIndex >= 0) {
 		const markerLine = lines[wroteIndex]?.trim() ?? "";
 		const quotedLines = stripSingleQuotePrefix(lines.slice(wroteIndex + 1));
@@ -88,23 +106,38 @@ function stripBlocks(html: string, names: string[]): string {
 	return out + html.slice(cursor);
 }
 
-export function htmlToReadableText(html: string | null | undefined): string {
+// List snippets also handle common punctuation, currency and copyright entities.
+const TEXT_ENTITY_RE = /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(nbsp|amp|lt|gt|quot|apos));/gi;
+const SNIPPET_ENTITY_RE = /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]*));/gi;
+
+export function htmlToReadableText(html: string | null | undefined, forSnippet = false): string {
 	return stripBlocks((html ?? "").slice(0, MAX_READABLE_HTML), ["style", "script", "head"])
 		.replace(/<br\s*\/?>/gi, "\n")
 		.replace(/<\/(p|div|li|tr|blockquote|h[1-6])>/gi, "\n")
 		.replace(/<[^<>]*>/g, " ")
-		.replace(/&nbsp;/g, " ")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, "\"")
-		.replace(/&#39;/g, "'");
+		.replace(forSnippet ? SNIPPET_ENTITY_RE : TEXT_ENTITY_RE, decodeEntity);
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+	nbsp: " ", amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'",
+	hellip: "\u2026", mdash: "\u2014", ndash: "\u2013", lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d",
+	copy: "\u00a9", reg: "\u00ae", trade: "\u2122", bull: "\u2022", middot: "\u00b7", euro: "\u20ac", laquo: "\u00ab", raquo: "\u00bb",
+};
+
+/** Decodes each reference once, so `&amp;lt;` stays the text `&lt;`; invalid code points are left as written. */
+function decodeEntity(match: string, decimal: string | undefined, hex: string | undefined, name: string | undefined): string {
+	if (name) {
+		const key = name.toLowerCase();
+		return Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : match;
+	}
+	const code = decimal ? Number(decimal) : Number.parseInt(hex ?? "", 16);
+	return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : match;
 }
 
 function splitOriginalMessage(
 	lines: string[],
 	markerIndex: number,
-	options: SplitReplyContentOptions,
+	options: ReplySplitContext,
 ): ReplyContentParts {
 	const latestContent = trimEmptyLines(lines.slice(0, markerIndex)).join("\n").trim();
 	const quotedLines = lines.slice(markerIndex + 1);
@@ -138,7 +171,7 @@ function splitOriginalMessage(
 function splitSeparatorQuotedContent(
 	lines: string[],
 	separatorIndex: number,
-	options: SplitReplyContentOptions,
+	options: ReplySplitContext,
 ): ReplyContentParts {
 	const quotedLines = trimEmptyLines(lines.slice(separatorIndex + 1));
 	return {
@@ -194,12 +227,12 @@ function buildQuotedContent(
 	lines: string[],
 	dateLine: string,
 	direction: PreviousMessageDirection,
-	options: SplitReplyContentOptions,
+	options: ReplySplitContext,
 ): QuotedEmailContent[] {
 	const rawContent = trimEmptyLines(lines).join("\n").trim();
 	if (!rawContent) return [];
 
-	const nested = splitRepliedEmailContent(rawContent, options);
+	const nested = splitReplied(rawContent, { ...options, depth: options.depth + 1 });
 	const quotedContent: QuotedEmailContent = {
 		dateLine,
 		direction,
