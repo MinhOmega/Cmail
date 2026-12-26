@@ -80,11 +80,11 @@ test("an editor echo keeps the caret while a different draft replaces the body s
 		"@/components/language-provider": language,
 		"@/components/ui/tooltip": `export function Tooltip({ children }) { return children; }`,
 	});
-	const { useState } = await import("react");
-	let replaceBody;
+	const { useState, createRef, useImperativeHandle } = await import("react");
+	const draft = createRef();
 	function Composer() {
 		const [body, setBody] = useState("");
-		replaceBody = setBody;
+		useImperativeHandle(draft, () => ({ replaceBody: setBody }), []);
 		return createElement(RichTextEditor, { value: body, onChange: setBody });
 	}
 	const container = await mount(t, createElement(Composer));
@@ -96,7 +96,7 @@ test("an editor echo keeps the caret while a different draft replaces the body s
 	await act(async () => { editor.dispatchEvent(new Event("input", { bubbles: true })); });
 	assert.equal(selection.anchorNode, text);
 	assert.equal(selection.anchorOffset, 3);
-	await act(async () => { replaceBody("<b>Loaded</b><script>bad()</script>"); });
+	await act(async () => { draft.current.replaceBody("<b>Loaded</b><script>bad()</script>"); });
 	assert.equal(editor.textContent, "Loaded");
 	assert.equal(editor.querySelector("script"), null);
 });

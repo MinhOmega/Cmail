@@ -7,8 +7,8 @@ This review compares Cmail `789a013d` with [coworkinc/mailflare at 6bd59fee](htt
 ## What can move independently
 
 - **Already adapted.** Cmail `ffde8aed` and `682df55c` cite 20 upstream commits covering mail delivery, remote images, threading, domain access and routing rollback. Five of those contain significant additional work.
-- **Selected in this review.** Cmail includes changes from 36 upstream commits in this pass. One overlaps the earlier set, giving 55 distinct commits with some code adapted across both passes. The CSV's `scope_in_this_review` column lists the changes to authentication, mailbox access, composer behavior, backup recovery, imports, DNS and D1 queries. A row may cover only a small part of a commit. For example, Cmail takes single-use challenge handling from `b90d61a3` while passkeys still require a schema upgrade.
-- **Further candidates.** Test JMAP state chunking (`437395af`) before concurrent queries (`ba6414de`). Evaluate IMAP import folder batching, UID matching, retry and folder decoding together (`b35b6bc4`, `e7d0292e`, `4e572de1`, `4452ad94`). Review draft visibility across reads, writes and moved messages as a group, including the ownership migration in `06309ad5`.
+- **Selected in this review.** Cmail includes changes from 38 upstream commits in this pass. One overlaps the earlier set, giving 57 distinct commits with some code adapted across both passes. The CSV's `scope_in_this_review` column lists the changes to authentication, mailbox access, composer behavior, backup recovery, imports, DNS and D1 queries. A row may cover only a small part of a commit. For example, Cmail takes single-use challenge handling from `b90d61a3` while passkeys still require a schema upgrade.
+- **Further candidates.** Evaluate IMAP import folder batching, UID matching, retry and folder decoding together (`b35b6bc4`, `e7d0292e`, `4e572de1`, `4452ad94`). Review draft visibility across reads, writes and moved messages as a group, including the ownership migration in `06309ad5`.
 
 ### Backports in this release
 
@@ -19,6 +19,8 @@ This review compares Cmail `789a013d` with [coworkinc/mailflare at 6bd59fee](htt
 | [0c918fda](https://github.com/MinhOmega/Cmail/commit/0c918fda) | Composer, keyboard shortcuts, Safari avatar uploads, auto-reply and calendar attendees |
 | [e88ead33](https://github.com/MinhOmega/Cmail/commit/e88ead33) | Mbox import and export, search filters and localized import warnings |
 | [bbaaa258](https://github.com/MinhOmega/Cmail/commit/bbaaa258) | Bounded inbound processing, D1 batching, follow-ups and DNS checks |
+
+The JMAP follow-up takes [437395af](https://github.com/coworkinc/mailflare/commit/437395af) and [ba6414de](https://github.com/coworkinc/mailflare/commit/ba6414de). The regression test verifies that 12 mailboxes produce queries of 5, 5 and 2 terms and that the final mailbox advances the sync state.
 
 ## Merge checkpoints
 
