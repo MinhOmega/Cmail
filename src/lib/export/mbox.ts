@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, notInArray, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 
@@ -7,14 +7,17 @@ function escapeHeader(value: string | null): string {
 }
 
 function escapeMboxBody(value: string): string {
-	return value.replace(/\nFrom /g, "\n>From ");
+	// mboxrd: quote ">*From " lines so a reader can strip exactly one ">" back off.
+	// The body follows a blank line, so its first line would start a new message too.
+	return value.replace(/(^|\n)(>*From )/g, "$1>$2");
 }
 
 function getMboxFromLine(date: Date): string {
 	return `From MAILER-DAEMON ${date.toUTCString()}`;
 }
 
-export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string): Promise<string> {
+/** Only an author may export their own drafts and templates in a shared mailbox. */
+export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string, userId: string): Promise<string> {
 	const db = getDb(env);
 	const rows = await db
 		.select({
@@ -33,7 +36,7 @@ export async function exportMailboxToMbox(env: CloudflareEnv, mailboxId: string)
 			htmlBody: messages.htmlBody,
 		})
 		.from(messages)
-		.where(eq(messages.mailboxId, mailboxId))
+		.where(and(eq(messages.mailboxId, mailboxId), or(eq(messages.userId, userId), notInArray(messages.status, ["draft", "template"]))))
 		.orderBy(asc(messages.createdAt));
 
 	return rows.map((message) => {

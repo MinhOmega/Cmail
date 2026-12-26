@@ -2,19 +2,13 @@
 
 import type { FormEvent } from "react";
 import { useMemo, useState } from "react";
-import { Folder, Server, Upload } from "@/components/icons";
+import { Upload } from "@/components/icons";
 import { useLanguage } from "@/components/language-provider";
 import type { TranslationKey } from "@/lib/i18n/types";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -74,6 +68,7 @@ export default function SettingsImportPage() {
   const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [fileStarted, setFileStarted] = useState(false);
+  const [truncated, setTruncated] = useState(0);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileProgress, setFileProgress] = useState<ImportProgress | null>(null);
@@ -113,10 +108,11 @@ export default function SettingsImportPage() {
     setFileLoading(true);
     setFileError(null);
     setFileStarted(false);
+    setTruncated(0);
     setFileProgress({ completed: 0, total: 100, label: t("importPage.preparing") });
     try {
       const destination = await getDestination(fileImportSource);
-      await importMessageFiles(
+      const result = await importMessageFiles(
         selectedMailbox.id,
         files,
         destination,
@@ -127,6 +123,7 @@ export default function SettingsImportPage() {
             label: t("importPage.uploading"),
           }),
       );
+      setTruncated(result.truncated ?? 0);
       setFileStarted(true);
       setJobsRefresh((count) => count + 1);
     } catch (error) {
@@ -286,6 +283,9 @@ export default function SettingsImportPage() {
                     <p className="text-xs leading-5 text-neutral-500">
                       {t("importPage.fileHint", { section: sourceLabel(fileImportSource) })}
                     </p>
+                    <p className="text-xs leading-5 text-neutral-500">
+                      {t("import.limits")}
+                    </p>
                   </div>
                   {selectedSections.includes("others") && (
                     <p className="rounded-lg border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-700">
@@ -323,6 +323,11 @@ export default function SettingsImportPage() {
                   {fileStarted && (
                     <p className="rounded-lg border border-green-100 bg-green-50 px-4 py-3 text-sm text-green-700">
                       {t("importJobs.started")}
+                    </p>
+                  )}
+                  {truncated > 0 && (
+                    <p role="status" className="rounded-lg border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+                      {t("import.truncated", { count: truncated })}
                     </p>
                   )}
                   {fileError && (
