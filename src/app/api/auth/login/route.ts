@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
+import { isForeignBrowserRequest } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
 import { ACCOUNTS_COOKIE, rememberLogin } from "@/lib/auth/accounts";
 import { getDb } from "@/db";
@@ -16,6 +17,7 @@ import { recordAuthActivity } from "@/lib/auth/activity";
 import { createLoginChallenge } from "@/lib/auth/login-challenge";
 
 export async function POST(request: Request) {
+	if (isForeignBrowserRequest(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const env = getEnv();
 	let body: unknown;
 	try {
