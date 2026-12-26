@@ -29,7 +29,7 @@ export async function GET(request: Request) {
 		return NextResponse.json({
 			settings,
 			backups: backupList,
-			configuration: getBackupConfigurationStatus(env),
+			configuration: getBackupConfigurationStatus(),
 		});
 	} catch {
 		return NextResponse.json({ error: "Forbidden" }, { status: 403 });

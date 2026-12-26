@@ -3,6 +3,10 @@
  * (insert/select/update, returning, onConflict*, raw sql, batch), the triggers and search.
  * Run with `npm run db:smoke -- <DATABASE_URL> [driver]`; PGlite needs no server (`pglite://memory`).
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openFileBucket } from "../server/runtime/file-bucket";
 import { and, eq, sql } from "drizzle-orm";
 import { createDb } from "@/db";
 import { users, domains, mailboxes, messages, folders, jmapChanges, appSettings, webhooks, spamTokenStats, spamReputation } from "@/db/schema";
@@ -122,7 +126,15 @@ check("search index status", searchStatus.messages === searchStatus.indexed && s
 const backup = await exportDatabaseRecords(d1);
 const exported = JSON.parse(new TextDecoder().decode(backup)) as { tables: Record<string, Array<Record<string, unknown>>> };
 check("backup exports portable values", exported.tables.users.every((row) => typeof row.disabled === "number") && exported.tables.messages.length >= 1);
-await restoreDatabaseRecords(d1, backup.buffer.slice(backup.byteOffset, backup.byteOffset + backup.byteLength) as ArrayBuffer);
+const bucketDir = mkdtempSync(join(tmpdir(), "cmail-backup-"));
+try {
+	const bucket = openFileBucket(bucketDir);
+	const { safetyBackupKey } = await restoreDatabaseRecords(d1, backup.buffer.slice(backup.byteOffset, backup.byteOffset + backup.byteLength) as ArrayBuffer, { bucket });
+	const snapshot = await bucket.get(safetyBackupKey);
+	check("restore saves a safety backup", !!snapshot && (await snapshot.json<typeof exported>()).tables.messages.length === exported.tables.messages.length);
+} finally {
+	rmSync(bucketDir, { recursive: true, force: true });
+}
 const [afterRestore] = await db.select({ subject: messages.subject, starred: messages.starred, createdAt: messages.createdAt }).from(messages).where(eq(messages.id, `msg_${stamp}`));
 check("backup restores", afterRestore?.subject === "Quarterly Report" && afterRestore.starred === false && afterRestore.createdAt instanceof Date);
 
