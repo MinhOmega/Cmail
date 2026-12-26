@@ -141,19 +141,11 @@
 	},
 	"routes": [
 		{
-			"pattern": "mail.minhvo.site",
-			"custom_domain": true
-		},
-		{
 			"pattern": "mail.annamlabs.com",
 			"custom_domain": true
 		},
 		{
 			"pattern": "mail.lumorapic.com",
-			"custom_domain": true
-		},
-		{
-			"pattern": "mail.hoatet.store",
 			"custom_domain": true
 		},
 		{

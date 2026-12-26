@@ -99,4 +99,4 @@ See [self-hosting](docs/self-hosting.md).
 
 ## Credits & license
 
-Based on [Mailflare](https://github.com/hieunc229/mailflare) by [@hieunc229](https://github.com/hieunc229) — thank you for the excellent foundation. This fork carries the project forward with its own customizations and is released under the same [AGPL-3.0 license](LICENSE).
+Based on [Mailflare](https://github.com/coworkinc/mailflare) by [@hieunc229](https://github.com/hieunc229) — thank you for the excellent foundation. This fork carries the project forward with its own customizations and is released under the same [AGPL-3.0 license](LICENSE).

@@ -57,4 +57,4 @@ gh secret set CMAIL_UPDATE_TOKEN -R "${REPO}" --body "${TOKEN}"
 echo
 echo "Done. Admin → Update should now report both keys as configured."
 echo "Reminder: dispatching the update workflow replaces this fork's tree with"
-echo "the upstream tree (${UPDATE_SOURCE_REPOSITORY:-hieunc229/mailflare}) — only click Update if you mean it."
+echo "the configured source tree (default MinhOmega/Cmail). Check the repository variable UPDATE_SOURCE_REPOSITORY first."
