@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
+import { isForeignBrowserRequest } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
 import { ACCOUNTS_COOKIE, rememberLogin } from "@/lib/auth/accounts";
 import { getDb } from "@/db";
@@ -12,10 +13,12 @@ import { readJsonBody } from "@/lib/http/request";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { recordAuthActivity } from "@/lib/auth/activity";
 import { consumeLoginChallenge, getLoginChallengeUserId } from "@/lib/auth/login-challenge";
+import { clearSecondFactorAttempt, reserveSecondFactorAttempt } from "@/lib/auth/second-factor-attempts";
 import { verifySecondFactor } from "@/lib/auth/mfa";
 
 /** Second step of a login: trade a challenge plus a TOTP or recovery code for a session. */
 export async function POST(request: Request) {
+	if (isForeignBrowserRequest(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const env = getEnv();
 	let body: unknown;
 	try {
@@ -28,7 +31,6 @@ export async function POST(request: Request) {
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
-	// Codes are six digits; the login limiter is what stops brute force.
 	if (!(await allowLoginAttempt(env, request))) {
 		return NextResponse.json({ error: "Too many attempts. Try again shortly." }, { status: 429, headers: { "Retry-After": "60" } });
 	}
@@ -39,15 +41,22 @@ export async function POST(request: Request) {
 	}
 	const db = getDb(env);
 	const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-	if (!user || user.disabled) {
+	if (!user || user.disabled || user.deletedAt) {
 		return NextResponse.json({ error: "Account disabled" }, { status: 403 });
+	}
+	const attempt = await reserveSecondFactorAttempt(env, user.id, request);
+	if (!attempt) {
+		return NextResponse.json({ error: "Too many wrong codes. Try again later." }, { status: 429, headers: { "Retry-After": "900" } });
 	}
 	const method = await verifySecondFactor(env, user, parsed.data.code);
 	if (!method) {
 		return NextResponse.json({ error: "That code did not match" }, { status: 401 });
 	}
 
-	await consumeLoginChallenge(env, parsed.data.challengeToken);
+	await clearSecondFactorAttempt(env, attempt);
+	if (!(await consumeLoginChallenge(env, parsed.data.challengeToken))) {
+		return NextResponse.json({ error: "This sign-in attempt has expired. Start again." }, { status: 401 });
+	}
 	const token = await createSession(env, user.id);
 	await recordAuthActivity(env, { action: "auth.login", userId: user.id, request });
 	await recordAuthActivity(env, { action: "auth.mfa_verified", userId: user.id, request });

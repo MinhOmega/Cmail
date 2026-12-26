@@ -1,3 +1,4 @@
+import type { ResendDomainRecord } from "@/lib/email/resend-api-types";
 import { queryDns } from "@/lib/dns-query";
 import { createDnsRecord, deleteDnsRecord, listMxRecords } from "@/lib/cloudflare-dns";
 import { isManualZone } from "@/lib/domains/provision";
@@ -22,10 +23,10 @@ export async function listDomainMx(env: CloudflareEnv, domain: DomainRow): Promi
 	return listMxRecords(env, domain.zoneId, domain.hostname);
 }
 
-async function hasPublicMx(hostname: string, content: string): Promise<boolean | null> {
+async function hasPublicMx(hostname: string, matches: (target: string) => boolean): Promise<boolean | null> {
 	try {
 		const answers = await queryDns(hostname, "MX");
-		return answers.some((answer) => same(answer.replace(/^\d+\s+/, ""), content));
+		return answers.some((answer) => matches(answer.replace(/^\d+\s+/, "")));
 	} catch {
 		return null;
 	}
@@ -33,8 +34,13 @@ async function hasPublicMx(hostname: string, content: string): Promise<boolean |
 
 /** Whether an MX record for `content` is in the zone, or in public DNS when the zone is manual; null when it cannot be checked. */
 export async function hasMx(env: CloudflareEnv, domain: DomainRow, content: string): Promise<boolean | null> {
-	if (isManualZone(domain.zoneId)) return hasPublicMx(domain.hostname, content);
-	return (await listDomainMx(env, domain)).some((record) => same(record.content ?? "", content));
+	return hasMxMatching(env, domain, (target) => same(target, content));
+}
+
+/** Whether any MX matching `matches` is published — for providers that accept a shape of target rather than one exact host. */
+export async function hasMxMatching(env: CloudflareEnv, domain: DomainRow, matches: (target: string) => boolean): Promise<boolean | null> {
+	if (isManualZone(domain.zoneId)) return hasPublicMx(domain.hostname, matches);
+	return (await listDomainMx(env, domain)).some((record) => matches(record.content ?? ""));
 }
 
 /**
@@ -70,4 +76,12 @@ export async function removeMx(env: CloudflareEnv, domain: DomainRow, matches: (
 	}
 }
 
-export const isInboundSmtpMx = (content: string) => /inbound-smtp\.[a-z0-9-]+\.amazonaws\.com\.?$/i.test(content.trim());
+export const isInboundSmtpMx = (content: string) => /^inbound-smtp\.[a-z0-9-]+\.amazonaws\.com\.?$/i.test(content.trim());
+
+/** Resend inbound MX: the SES-style host, or the newer `receive-<region>.forge.rmta.net` host. */
+export const isResendInboundMx = (content: string) =>
+	isInboundSmtpMx(content) || /^receive-[a-z0-9-]+\.forge\.rmta\.net\.?$/i.test(content.trim());
+
+export function isResendReceivingRecord(record: ResendDomainRecord): boolean {
+	return record.type === "MX" && (record.record === "Receiving" || isResendInboundMx(record.value));
+}

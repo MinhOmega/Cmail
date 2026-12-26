@@ -32,17 +32,6 @@ export function cookieOptions(maxAge = COOKIE_MAX_AGE) {
 	};
 }
 
-/** Cross-site POSTs must not be able to switch or add accounts. */
-export function isSameOrigin(request: Request): boolean {
-	const origin = request.headers.get("Origin");
-	if (!origin) return true;
-	try {
-		return new URL(origin).host === new URL(request.url).host;
-	} catch {
-		return false;
-	}
-}
-
 export type AccountSummary = {
 	userId: string;
 	email: string;
@@ -66,7 +55,7 @@ export async function resolveAccounts(env: CloudflareEnv, tokens: string[]): Pro
 	const accounts: AccountSummary[] = [];
 	for (let i = 0; i < tokens.length; i++) {
 		const user = byHash.get(hashes[i]);
-		if (!user || user.disabled) continue;
+		if (!user || user.disabled || user.deletedAt) continue;
 		accounts.push({
 			userId: user.id,
 			email: user.email,

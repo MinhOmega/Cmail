@@ -2,6 +2,7 @@ import type { ImportJobSummary } from "@/lib/import/jobs-types";
 
 export type ImportMessagesResult = {
 	job?: ImportJobSummary;
+	truncated?: number;
 	error?: string;
 };
 

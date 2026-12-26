@@ -77,6 +77,7 @@ export function createNodeRuntime(): NodeRuntime {
 		GITHUB_UPDATE_REPO: optional("GITHUB_UPDATE_REPO"),
 		// Marks the runtime for the few places that must behave differently.
 		CMAIL_RUNTIME: "node",
+		TRUST_PROXY: optional("TRUST_PROXY"),
 		APP_URL: optional("APP_URL")?.replace(/\/$/, ""),
 		INBOUND_WEBHOOK_SECRET: optional("INBOUND_WEBHOOK_SECRET"),
 		VAPID_PUBLIC_KEY: optional("VAPID_PUBLIC_KEY"),

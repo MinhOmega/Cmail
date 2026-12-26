@@ -1,3 +1,4 @@
+import { selectInBatches } from "@/lib/db-params";
 import { and, asc, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messageAttachments, messages } from "@/db/schema";
@@ -49,20 +50,18 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		: await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
 
 	const ids = rows.map((row) => row.id);
-	const attachmentRows = ids.length
-		? await db
-				.select({
-					id: messageAttachments.id,
-					messageId: messageAttachments.messageId,
-					filename: messageAttachments.filename,
-					type: messageAttachments.contentType,
-					size: messageAttachments.size,
-					disposition: messageAttachments.disposition,
-					contentId: messageAttachments.contentId,
-				})
-				.from(messageAttachments)
-				.where(and(inArray(messageAttachments.messageId, ids), isNull(messageAttachments.trashedAt)))
-		: [];
+	const attachmentRows = await selectInBatches(ids, (batch) => db
+		.select({
+			id: messageAttachments.id,
+			messageId: messageAttachments.messageId,
+			filename: messageAttachments.filename,
+			type: messageAttachments.contentType,
+			size: messageAttachments.size,
+			disposition: messageAttachments.disposition,
+			contentId: messageAttachments.contentId,
+		})
+		.from(messageAttachments)
+		.where(and(inArray(messageAttachments.messageId, batch), isNull(messageAttachments.trashedAt))));
 	const attachmentsByMessage = new Map<string, typeof attachmentRows>();
 	for (const attachment of attachmentRows) {
 		const list = attachmentsByMessage.get(attachment.messageId) ?? [];

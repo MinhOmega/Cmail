@@ -8,6 +8,22 @@ type CalendarInvitationInput = {
 	method?: "REQUEST" | "CANCEL";
 };
 
+const MAX_ICS_ADDRESS = 320;
+
+/** Each attendee is a single mailbox with a dotted domain. Bound the work before matching. */
+export function normalizeCalendarAttendees(input: unknown): string[] {
+	if (!Array.isArray(input)) return [];
+	const attendees: string[] = [];
+	for (const entry of input) {
+		if (typeof entry !== "string") continue;
+		const email = entry.trim();
+		if (email.length <= MAX_ICS_ADDRESS && /^[^\s\p{Cc}<>",;:@]+@[^\s\p{Cc}<>",;:@.]+(?:\.[^\s\p{Cc}<>",;:@.]+)+$/u.test(email)) {
+			attendees.push(email);
+		}
+	}
+	return attendees;
+}
+
 function escapeCalendarText(value: string): string {
 	return value.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
 }

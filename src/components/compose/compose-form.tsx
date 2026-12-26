@@ -59,6 +59,7 @@ export function ComposeForm({
 	const { showNotice, openDraftComposer, isCurrentNotice } = useCompose();
 	const { selectedMailbox, setSelectedMailbox, mailboxes } = useSelectedMailbox();
 	const [draftId, setDraftId] = useState<string | null>(null);
+	const [saveFailed, setSaveFailed] = useState(false);
 	const [agentRevision, setAgentRevision] = useState<number | null>(null);
 	const [agentReview, setAgentReview] = useState<{ approvalId: string; snapshot: ReviewSnapshot } | null>(null);
 	const [to, setTo] = useState<string[]>([]);
@@ -254,10 +255,16 @@ export function ComposeForm({
 		void pendingSave.current?.();
 	}, []);
 
+	// Compare text with text, without sanitizing an HTML signature on each keystroke.
+	const signatureContent = useMemo(
+		() => htmlToPlainText(applyMailboxSignatureHtml("", "", selectedMailbox?.signature)).trim(),
+		[selectedMailbox?.signature],
+	);
+
 	useEffect(() => {
 		pendingSave.current = null;
 		const bodyContent = htmlToPlainText(html).trim();
-		const signatureOnly = bodyContent === (selectedMailbox?.signature?.trim() ?? "");
+		const signatureOnly = bodyContent === signatureContent;
 		const hasContent =
 			to.length > 0 || cc.length > 0 || bcc.length > 0 || subject.trim() || quotedHtml || attachments.length > 0 || (bodyContent && !signatureOnly);
 		if (!fromAddr || !hasContent || loadingDraft || reviewInProgressRef.current) return;
@@ -287,11 +294,15 @@ export function ComposeForm({
 					body: JSON.stringify(payload),
 				});
 				const data = (await res.json()) as { draft?: { id: string } };
-				if (!res.ok || !data.draft?.id) return;
+				if (!res.ok || !data.draft?.id) {
+					if (generation === draftGeneration.current) setSaveFailed(true);
+					return;
+				}
 				if (generation !== draftGeneration.current) {
 					if (!existingId) void authFetch(`/api/drafts/${data.draft.id}`, { method: "DELETE" });
 					return;
 				}
+				setSaveFailed(attachments.some((attachment) => rejectedFiles.current.has(attachment.file)));
 				draftIdRef.current = data.draft.id;
 				setDraftId(data.draft.id);
 				const pending = attachments.filter((attachment) => !uploadedFiles.current.has(attachment.file) && !rejectedFiles.current.has(attachment.file));
@@ -300,7 +311,9 @@ export function ComposeForm({
 				for (const attachment of pending) form.append("attachments", attachment.file);
 				const uploaded = await authFetch(`/api/drafts/${data.draft.id}/attachments`, { method: "POST", body: form });
 				const result = (await uploaded.json()) as { attachments?: ComposeStoredAttachment[]; error?: string };
+				if (generation !== draftGeneration.current) return;
 				if (!uploaded.ok) {
+					setSaveFailed(true);
 					for (const attachment of pending) rejectedFiles.current.add(attachment.file);
 					setToast({ type: "error", message: result.error || t("compose.error.draftAttachments") });
 					return;
@@ -308,7 +321,9 @@ export function ComposeForm({
 				for (const attachment of pending) uploadedFiles.current.add(attachment.file);
 				setStoredAttachments((current) => [...current, ...(result.attachments ?? [])]);
 				setAttachments((current) => current.filter((attachment) => !uploadedFiles.current.has(attachment.file)));
-			}).catch(() => {});
+			}).catch(() => {
+				if (generation === draftGeneration.current) setSaveFailed(true);
+			});
 			saveQueue.current = run;
 			return run;
 		};
@@ -321,7 +336,7 @@ export function ComposeForm({
 		return () => {
 			if (saveTimer.current) clearTimeout(saveTimer.current);
 		};
-	}, [attachments, bcc, cc, fromAddr, html, loadingDraft, quotedHtml, selectedMailbox?.id, selectedMailbox?.signature, subject, threading, to]);
+	}, [attachments, bcc, cc, fromAddr, html, loadingDraft, quotedHtml, selectedMailbox?.id, signatureContent, subject, threading, to]);
 
 	useEffect(() => {
 		if (!draftIdToLoad || loadingDraft) return;
@@ -401,7 +416,7 @@ export function ComposeForm({
 					html: fullHtml,
 					mailboxId: selectedMailbox?.id,
 					threading: threading ?? undefined,
-					draftId,
+					draftId: currentDraftId,
 					scheduledAt,
 					undoSend: true,
 					trackOpens,
@@ -772,7 +787,7 @@ export function ComposeForm({
 	);
 
 	// Below md the popup is a bottom sheet: full width, anchored to the visual viewport (so the keyboard never covers the toolbar) and padded by the bottom safe area.
-	const sheetClass = "compose-sheet max-md:inset-x-0 max-md:bottom-[var(--sheet-bottom,0px)] max-md:left-0 max-md:right-0 max-md:top-auto max-md:z-50 max-md:h-[var(--sheet-height,100dvh)] max-md:w-full max-md:translate-x-0 max-md:translate-y-0 max-md:rounded-none max-md:border-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[var(--sheet-pad,max(env(safe-area-inset-bottom),1rem))]";
+	const sheetClass = "compose-sheet max-md:inset-x-0 max-md:bottom-[var(--sheet-bottom,0px)] max-md:left-0 max-md:right-0 max-md:top-auto max-md:z-50 max-md:h-[var(--sheet-height,100dvh)] max-md:w-full max-md:translate-x-0 max-md:translate-y-0 max-md:rounded-none max-md:border-0 max-md:shadow-[0_100dvh_0_0_var(--color-white)] max-md:pt-[env(safe-area-inset-top)] max-md:pb-[var(--sheet-pad,max(env(safe-area-inset-bottom),1rem))]";
 	const frameClass =
 		mode === "popup"
 			? minimized
@@ -797,7 +812,7 @@ export function ComposeForm({
 					{toast.message}
 				</div>
 			)}
-			<form onSubmit={onSubmit} className={cn(frameClass, closing && "compose-sheet-closing")} style={dragY ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined} ref={formRef} role={modalMode && !minimized ? "dialog" : mode === "popup" ? "region" : undefined} aria-modal={modalMode && !minimized || undefined} aria-label={mode === "popup" ? t("compose.dialogLabel") : undefined} onKeyDown={(event) => { if (modalMode && !minimized && event.key === "Escape") { event.preventDefault(); setModalMode(false); } }} onDragEnterCapture={minimized ? undefined : onFileDragEnter} onDragOverCapture={minimized ? undefined : onFileDragOver} onDragLeaveCapture={minimized ? undefined : onFileDragLeave} onDropCapture={minimized ? undefined : onFileDrop}>
+			<form onSubmit={onSubmit} className={cn(frameClass, closing && "compose-sheet-closing")} style={dragY ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined} ref={formRef} role={modalMode && !minimized ? "dialog" : mode === "popup" ? "region" : undefined} aria-modal={modalMode && !minimized || undefined} aria-label={mode === "popup" ? t("compose.dialogLabel") : undefined} onKeyDown={(event) => { if (modalMode && !minimized && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setModalMode(false); } }} onDragEnterCapture={minimized ? undefined : onFileDragEnter} onDragOverCapture={minimized ? undefined : onFileDragOver} onDragLeaveCapture={minimized ? undefined : onFileDragLeave} onDropCapture={minimized ? undefined : onFileDrop}>
 				{draggingFiles && !minimized && (
 					<div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-blue-400 bg-blue-50/90 text-sm font-medium text-blue-700" aria-hidden="true">
 						{t("compose.dropFiles")}
@@ -813,7 +828,7 @@ export function ComposeForm({
 								? t("compose.title.reply")
 								: /^fwd?:/i.test(subject)
 									? t("compose.title.forward")
-									: draftId
+									: draftId && !saveFailed
 										? t("compose.title.saved")
 										: t("compose.title.new")}
 					</span>
@@ -841,7 +856,7 @@ export function ComposeForm({
 						// placeholder="Select a mailbox first"
 						required
 						disabled={loadingDraft || senderOptions.length === 0}
-						className="h-8 px-0 py-1 text-sm shadow-none focus-visible:ring-0"
+						className="h-8 px-0 py-1 text-sm pointer-coarse:text-base shadow-none focus-visible:ring-0"
 						containerClassName="min-w-0 flex-1 border-0"
 					>
 						{senderOptions.length === 0 && <option value="">{t("compose.selectMailboxFirst")}</option>}
@@ -905,7 +920,7 @@ export function ComposeForm({
 						placeholder={t("compose.subject")}
 						required
 						disabled={loadingDraft}
-						className="h-8 border-0 px-0 py-1 shadow-none focus-visible:ring-0"
+						className="h-8 border-0 px-0 py-1 pointer-coarse:text-base shadow-none focus-visible:ring-0"
 					/>
 				</div>
 				<Label htmlFor={`${mode}-text`} className="sr-only">{t("compose.body")}</Label>

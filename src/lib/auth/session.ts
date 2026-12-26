@@ -1,8 +1,8 @@
-import { and, eq, gt, ne } from "drizzle-orm";
+import { and, eq, gt, isNull, ne } from "drizzle-orm";
 import { revokeAllDeviceKeys } from "@/lib/auth/device-keys";
 import { newId } from "@/lib/ids";
 import { getDb } from "@/db";
-import { sessions, users } from "@/db/schema";
+import { loginChallenges, passwordResetTokens, sessions, users } from "@/db/schema";
 
 export const SESSION_COOKIE = "ep_session";
 const SESSION_DAYS = 30;
@@ -43,7 +43,7 @@ export async function getUserFromSession(
 	if (!session) return null;
 	const db = getDb(env);
 	const [user] = await db.select().from(users).where(eq(users.id, session.userId)).limit(1);
-	return user ?? null;
+	return user?.deletedAt || user?.disabled ? null : user ?? null;
 }
 
 export async function getSessionFromToken(
@@ -68,16 +68,15 @@ export async function deleteSession(env: CloudflareEnv, token: string): Promise<
 }
 
 /**
- * Sign the user out everywhere, optionally keeping the session that made the
- * request. Used after a password change or reset and when MFA is switched on.
- */
-/**
- * Signs the user out everywhere: every session (but `keepToken`'s) and every
- * mobile device key, so a password change or "sign out everywhere" also
- * disconnects the apps.
+ * Password changes, resets and MFA enrollment invalidate pending logins, unused
+ * reset links and device keys along with all sessions except `keepToken`.
  */
 export async function deleteUserSessions(env: CloudflareEnv, userId: string, keepToken?: string): Promise<void> {
 	const db = getDb(env);
+	await db.batch([
+		db.delete(loginChallenges).where(eq(loginChallenges.userId, userId)),
+		db.update(passwordResetTokens).set({ usedAt: new Date() }).where(and(eq(passwordResetTokens.userId, userId), isNull(passwordResetTokens.usedAt))),
+	]);
 	await revokeAllDeviceKeys(env, userId);
 	if (keepToken) {
 		const keepHash = await hashSessionToken(keepToken);
@@ -93,5 +92,10 @@ export function getSessionTokenFromRequestHeaders(request: Request): string | un
 	if (authorization?.startsWith("Bearer ")) return authorization.slice(7).trim() || undefined;
 	const cookie = request.headers.get("Cookie") ?? "";
 	const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
-	return match ? decodeURIComponent(match[1]) : undefined;
+	if (!match) return undefined;
+	try {
+		return decodeURIComponent(match[1]);
+	} catch {
+		return undefined;
+	}
 }

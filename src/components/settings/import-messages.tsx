@@ -75,6 +75,12 @@ export function ImportMessages({ destination, sourceLabel }: ImportMessagesProps
 						</p>
 					)}
 
+					{!!result?.truncated && (
+						<p role="status" className="rounded-lg border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+							{t("import.truncated", { count: result.truncated })}
+						</p>
+					)}
+
 					{error && (
 						<p className="rounded-lg border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">
 							{error}

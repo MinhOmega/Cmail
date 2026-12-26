@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { appSettings } from "@/db/schema";
 import { isManualZone } from "@/lib/domains/provision";
-import { hasMx, isInboundSmtpMx, publishMx, removeMx } from "@/lib/domains/receiving-dns";
+import { hasMx, hasMxMatching, isResendInboundMx, isResendReceivingRecord, publishMx, removeMx } from "@/lib/domains/receiving-dns";
 import { getResendApiKey, getResendKeyStatus } from "@/lib/email/outbound-provider";
 import {
 	createResendDomain, createResendWebhook, deleteResendDomain, deleteResendWebhook, findResendDomain, getResendDomain,
@@ -22,10 +22,6 @@ export async function getResendWebhookSecret(env: CloudflareEnv): Promise<string
 async function storeWebhook(env: CloudflareEnv, id: string | null, secret: string | null): Promise<void> {
 	const values = { resendWebhookId: id, resendWebhookSecret: secret, updatedAt: new Date() };
 	await getDb(env).insert(appSettings).values({ id: "default", ...values }).onConflictDoUpdate({ target: appSettings.id, set: values });
-}
-
-function inboundMx(records: { type: string; value: string; priority?: number }[] | undefined) {
-	return (records ?? []).find((record) => record.type === "MX" && isInboundSmtpMx(record.value)) ?? null;
 }
 
 function isPublicHttps(origin: string): boolean {
@@ -68,7 +64,7 @@ export async function setupResendReceiving(
 		await updateResendCapabilities(apiKey, resend.id, { receiving: true });
 		resend = await getResendDomain(apiKey, resend.id);
 	}
-	const mx = inboundMx(resend.records);
+	const mx = resend.records?.find(isResendReceivingRecord);
 	if (!mx) throw new Error("Resend did not return a receiving MX record for this domain.");
 	await publishMx(env, domain, mx.value, { replace: options.replaceMx, priority: mx.priority });
 	await ensureWebhook(env, apiKey, origin);
@@ -84,8 +80,14 @@ export async function getResendReceivingView(env: CloudflareEnv, domain: DomainR
 		const resend = await findResendDomain(key.apiKey, domain.hostname);
 		const enabled = resend?.capabilities?.receiving === "enabled";
 		steps.push({ key: "domain", label: "Receiving enabled for this domain", ok: enabled, detail: !resend ? "Domain is not in Resend yet" : undefined });
-		const mx = inboundMx(resend?.records);
-		const mxOk = mx ? await hasMx(env, domain, mx.value) : false;
+		const mx = resend?.records?.find(isResendReceivingRecord);
+		// A record Resend itself verified needs no second opinion. When Resend
+		// names no inbound MX, any published Resend inbound target proves the record.
+		const mxOk = mx?.status === "verified"
+			? true
+			: mx
+				? await hasMx(env, domain, mx.value)
+				: await hasMxMatching(env, domain, isResendInboundMx);
 		steps.push({ key: "mx", label: "MX record points to Resend", ok: mxOk === true, detail: mxOk === null ? "Could not check DNS from here" : mx?.value ?? undefined });
 		steps.push({ key: "verified", label: "Domain verified", ok: resend?.status === "verified", detail: resend ? resend.status.replace(/_/g, " ") : undefined });
 		const hooks = await listResendWebhooks(key.apiKey);
@@ -109,7 +111,7 @@ export async function hasResendReceivingConfig(env: CloudflareEnv, domain: Domai
 export async function removeResendReceiving(env: CloudflareEnv, domain: DomainRow): Promise<void> {
 	const apiKey = await getResendApiKey(env);
 	const resend = await findResendDomain(apiKey, domain.hostname);
-	await removeMx(env, domain, isInboundSmtpMx);
+	await removeMx(env, domain, isResendInboundMx);
 	if (!resend) return;
 	if (domain.sendingProvider === "resend") await updateResendCapabilities(apiKey, resend.id, { receiving: false });
 	else await deleteResendDomain(apiKey, resend.id);

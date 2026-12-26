@@ -1,3 +1,4 @@
+import { selectInBatches } from "@/lib/db-params";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { contacts, routingRules } from "@/db/schema";
@@ -55,14 +56,14 @@ export async function upsertContactFromAddress(env: CloudflareEnv, input: Contac
 }
 
 export async function getContactDisplayNameMap(env: CloudflareEnv, userId: string, addresses: string[]) {
-	const emails = Array.from(new Set(addresses.map(normalizeEmailAddress).filter(Boolean)));
+	const emails = addresses.map(normalizeEmailAddress).filter(Boolean);
 	if (emails.length === 0) return new Map<string, ContactDisplayName>();
 
 	const db = getDb(env);
-	const rows = await db
+	const rows = await selectInBatches(emails, (batch) => db
 		.select()
 		.from(contacts)
-		.where(and(eq(contacts.userId, userId), inArray(contacts.email, emails)));
+		.where(and(eq(contacts.userId, userId), inArray(contacts.email, batch))));
 
 	const entries = rows
 		.filter((contact) => !!contact.displayName)
@@ -74,14 +75,14 @@ export async function getContactDisplayNameMap(env: CloudflareEnv, userId: strin
 }
 
 export async function getContactAvatarMap(env: CloudflareEnv, userId: string, addresses: string[]) {
-	const emails = Array.from(new Set(addresses.map(normalizeEmailAddress).filter(Boolean)));
+	const emails = addresses.map(normalizeEmailAddress).filter(Boolean);
 	if (emails.length === 0) return new Map<string, boolean>();
 
 	const db = getDb(env);
-	const rows = await db
+	const rows = await selectInBatches(emails, (batch) => db
 		.select({ email: contacts.email, avatarKey: contacts.avatarKey })
 		.from(contacts)
-		.where(and(eq(contacts.userId, userId), inArray(contacts.email, emails)));
+		.where(and(eq(contacts.userId, userId), inArray(contacts.email, batch))));
 
 	return new Map(rows.map((contact) => [contact.email, !!contact.avatarKey]));
 }

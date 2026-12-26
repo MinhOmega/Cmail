@@ -3,8 +3,7 @@ import { join, resolve } from "node:path";
 import { parse } from "node:url";
 import next from "next";
 import { WebSocketServer } from "ws";
-import { getUserFromSession } from "@/lib/auth/session";
-import { getSessionTokenFromRequest } from "@/lib/realtime/utils";
+import { getSessionTokenFromRequestHeaders, getUserFromSession } from "@/lib/auth/session";
 import { processInboundMessage } from "@/lib/email/inbound";
 import { processAgentDraftJob } from "@/lib/agent/jobs/utils";
 import { processOutboundQueue, type OutboundQueueMessage } from "@/lib/email/send";
@@ -13,6 +12,7 @@ import { processImportJob } from "@/lib/import/jobs";
 import { applyPendingMigrations } from "@/lib/migrations/service";
 import { isImportJobMessage, isInboundQueueMessage, isWebhookRetryMessage } from "../worker-utils";
 import { createNodeRuntime } from "./runtime/env";
+import { isRealtimeOriginAllowed } from "./runtime/realtime-origin";
 import { applyMigrations } from "./runtime/migrate";
 import { startScheduler } from "./runtime/scheduler";
 import { startSmtpListener } from "./runtime/smtp";
@@ -83,8 +83,15 @@ async function main() {
 			else socket.destroy();
 			return;
 		}
-		const cookie = request.headers.cookie ?? "";
-		const token = getSessionTokenFromRequest(new Request("http://localhost/", { headers: { cookie } }));
+		if (!isRealtimeOriginAllowed(request.headers, { appUrl: env.APP_URL, trustProxy })) {
+			socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+			socket.destroy();
+			return;
+		}
+		// A bearer header exempts this handshake from the browser origin check.
+		// Verify that token itself, never a cookie that arrived alongside it.
+		const { cookie = "", authorization = "" } = request.headers;
+		const token = getSessionTokenFromRequestHeaders(new Request("http://localhost/", { headers: { cookie, authorization } }));
 		void getUserFromSession(env, token).then((user) => {
 			if (!user || user.disabled) {
 				socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
@@ -92,6 +99,11 @@ async function main() {
 				return;
 			}
 			wss.handleUpgrade(request, socket, head, (ws) => runtime.realtime.attach(user.id, ws));
+		}).catch((error) => {
+			// A failed session lookup must not leave the socket hanging.
+			console.error("Realtime session lookup failed", error);
+			socket.write("HTTP/1.1 500 Internal Server Error\r\n\r\n");
+			socket.destroy();
 		});
 	});
 

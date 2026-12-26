@@ -2,13 +2,15 @@
 
 <img src="public/icon-96.png" alt="Cmail" width="72">
 
+[Open Cmail](https://mail.annamlabs.com/) · [Alternate sign-in](https://mail.minhvo.site/) · [Deploy your own](docs/deployment.md) · [Upstream review](docs/upstream-review.md)
+
 **Cmail** is a self-hosted email inbox for custom domains, built on Cloudflare. Mailboxes, calendar, booking, Drive and AI agents in a single Worker. Send and receive with Cloudflare Email, **Resend**, or **AWS SES** — DNS stays on Cloudflare either way.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/MinhOmega/Cmail)
 
 ## What this fork adds
 
-This is the [MinhOmega/Cmail](https://github.com/MinhOmega/Cmail) fork of Mailflare. Beyond upstream, it ships:
+This is the [MinhOmega/Cmail](https://github.com/MinhOmega/Cmail) fork of [coworkinc/mailflare](https://github.com/coworkinc/mailflare). It includes these changes.
 
 - **No license gates.** Upstream's Paymug licensing is gone. Capabilities are plain deployment vars: `ENABLE_BRANDING`, `ENABLE_MULTIUSER`, `ENABLE_SHARED_MAILBOXES`, `ENABLE_FORWARDING`.
 - **Verification code extraction.** Inbound mail is scanned for one-time codes (regex first, Workers AI fallback) and the reader shows a copyable code chip — handy for login OTPs.
@@ -16,21 +18,18 @@ This is the [MinhOmega/Cmail](https://github.com/MinhOmega/Cmail) fork of Mailfl
 - **Web Push, phone-first.** The whole Web Push chain (service worker, VAPID subscribe, notification deep-links, app badge) plus a one-tap enable prompt for installed PWAs. Set `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` and users get native alerts for new mail.
 - **Admin sending quota card.** Sent / failed / waiting counters from the outbound queue, plus live Cloudflare Email Routing status per sending domain, fetched from the Cloudflare API.
 - **Failed-send visibility.** Failed deliveries stay in Sent with a red chip and the provider's error; a five-minute cron fails stuck jobs and re-enqueues lost queue messages.
-- **Fork-first self-update.** The admin update card reads versions from `GITHUB_UPDATE_REPO` (this fork), not upstream — no accidental tree replacement. Set it up once with `scripts/set-update-secrets.sh`.
+- **Production deployment.** Both [mail.annamlabs.com](https://mail.annamlabs.com/) and [mail.minhvo.site](https://mail.minhvo.site/) use the same Worker. See [how releases work](docs/deployment.md#production-deployment).
 - **Accent color branding** and multi-worker routes for several instances.
 
 ## Deploy
 
-1. **Deploy the app.** Click **Deploy to Cloudflare** above. Keep the app name `cmail`, or it will break.
+1. **Prepare your own deployment.** Set your D1 ID and custom domains in [wrangler.jsonc](wrangler.jsonc). The default Worker is `cmail-app`. Keep `name`, `WORKER_NAME` and `WORKER_SELF_REFERENCE.service` in sync. Follow the [deployment guide](docs/deployment.md).
 2. **Finish setup.** Open the app at `/setup` and create your admin account.
 3. **Connect a domain.** Add a domain from the same Cloudflare account, then create your first mailbox.
 
-> **`CF_TOKEN` is required.** Create a scoped [Cloudflare API token](https://github.com/MinhOmega/Cmail/issues/24#issuecomment-5523686105) with these permissions:
->
-> - All accounts: Email Sending:Edit, DNS Settings:Edit, Email Routing Addresses:Edit
-> - All zones: DNS Settings:Edit, Email Routing Rules:Edit, Zone Settings:Edit, DNS:Edit
+> Create a scoped [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) for the zones you connect. Store the secret value as `CF_TOKEN`. See [the required permissions](docs/deployment.md#step-1-setup-cf_token). A deploy token and a runtime token serve different purposes.
 
-More options: [deployment guide](docs/deployment.md), including Web Push secrets, the admin self-update secrets and AI-agent setup.
+The [deployment guide](docs/deployment.md) also covers Web Push, database backups and AI agents.
 
 ## Features
 
@@ -61,7 +60,7 @@ You can receive and send mail for free.
 
 ```bash
 cp .dev.vars.example .dev.vars
-npm install
+npm ci
 npm run db:migrate:local
 npm run dev
 ```
