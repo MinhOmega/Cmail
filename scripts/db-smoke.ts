@@ -127,7 +127,10 @@ const [afterRestore] = await db.select({ subject: messages.subject, starred: mes
 check("backup restores", afterRestore?.subject === "Quarterly Report" && afterRestore.starred === false && afterRestore.createdAt instanceof Date);
 
 const [settings] = await db.select().from(appSettings).where(eq(appSettings.id, "default"));
-check("seed rows present", settings?.appName === "Cmail");
+// SQLite 0012 seeds the fork name. The original PostgreSQL and MySQL 0001
+// migrations still seed the upstream name, including on fresh databases.
+const seededName = config.dialect === "sqlite" ? "Cmail" : "Mailflare";
+check("seed rows present", settings?.appName === seededName);
 
 await db.delete(users).where(eq(users.id, userId));
 const remaining = await db.all<{ n: number }>(sql`SELECT count(*) AS n FROM messages WHERE user_id = ${userId}`);
