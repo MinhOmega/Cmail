@@ -2,11 +2,28 @@
 
 This guide covers Cloudflare deployment, runtime configuration, database backups, and application updates.
 
+## Production deployment
+
+[MinhOmega/Cmail](https://github.com/MinhOmega/Cmail) uses one production Worker, `cmail-app`. [mail.annamlabs.com](https://mail.annamlabs.com/) and [mail.minhvo.site](https://mail.minhvo.site/) share its version, database and bindings. Configure Workers Builds under **Settings → Builds**.
+
+| Setting | Value |
+| --- | --- |
+| Repository | `MinhOmega/Cmail` |
+| Production branch | `main` |
+| Preview builds | Disabled |
+| Root directory | `/` |
+| Build command | `npm run check:deploy` |
+| Deploy command | `npm run deploy` |
+
+A push to `main`, including a merged pull request, runs tests and type checking before deployment. The build gets its Node version from `.node-version`. Inspect the commit check on GitHub and the build log in Cloudflare, then compare the live Worker version with `npx wrangler deployments list`. Check both hosts at `/api/setup/status`. Verify pending database migrations separately with `npx wrangler d1 migrations list DB --remote`.
+
+Do not run `deploy-update.yml` on this fork. That workflow replaces an installation's tracked files. A production release only needs a push to `main`.
+
 ## Overview
 
 Set up Cmail in three steps:
 
-1. **Deploy the app:** use the Deploy to Cloudflare button, set the app name to `cmail`, and provide the required `CF_TOKEN`.
+1. **Deploy the app:** prepare the bindings in your copy of `wrangler.jsonc` and provide the required `CF_TOKEN`.
 2. **Complete setup:** open the deployed app and follow `/setup` to check the installation and create the first admin account.
 3. **Connect your domain:** add a domain managed by the same Cloudflare account and choose which service receives its mail. Cmail configures email routing and, when available and selected, email sending before helping you create the first mailbox. Resend and Amazon SES are alternatives to Cloudflare for receiving and sending; see [Sending and receiving providers](providers.md).
 
@@ -31,14 +48,16 @@ To configure your `CF_TOKEN` (which is a scoped Cloudflare API Token with specif
 
 Paste only the token secret into the `CF_TOKEN` field in step 2. Do not include the word `Bearer` and do not use the token ID. The token must belong to the same Cloudflare account as the domains you connect.
 
-## Step 2: Deploy cmail
+## Step 2: Deploy Cmail
+
+For a separate installation, replace the production D1 `database_id`, remove the production `routes` or use your own domains, and provision your own R2 bucket and queues. The checked-in configuration belongs to the production fork. Use the deploy button on your configured copy or follow [manual deployment](#manual-deployment).
 
 1. Click **Deploy to Cloudflare** and sign in to Cloudflare if prompted.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/MinhOmega/Cmail)
 
 2. Choose the Cloudflare account that owns the domain you want to use.
-3. Set the app name to exactly `cmail`. Do not rename it. 
+3. The default Worker is `cmail-app`. If you choose a different name, update `name`, `vars.WORKER_NAME` and the `service` for `WORKER_SELF_REFERENCE` together.
 4. Add `CF_TOKEN` when Cloudflare asks for the app's runtime variables or secrets. This is different from the CF_TOKEN that Cloudflare uses to deploy the app.
 5. Start the deployment and wait for Cloudflare to finish provisioning and deploying the Worker.
 
@@ -53,7 +72,7 @@ across deployments so existing browser subscriptions remain valid.
 
 ## Step 3: Complete cmail setup
 
-1. Open the URL of the deployed `cmail` Worker.
+1. Open the URL of the deployed Worker.
 2. Go to `/setup` if Cmail does not take you there automatically.
 3. Let Cmail check the required Cloudflare configuration and initialize the empty D1 database.
 4. Create the first admin account when prompted.
@@ -82,7 +101,7 @@ Your inbox should be ready to send and receive emails
 Paste the prompt below into an agent with terminal access. Give it your Cloudflare account ID and **two separate scoped API tokens** through the agent's secret input. Never put them in a public chat, repository, or committed file.
 
 - **Deployment token** (Wrangler uses it as `CLOUDFLARE_API_TOKEN`): scope it to the target account with **Workers Scripts Edit** (or **Workers Admin** if you see Cloudflare's newer roles), **D1 Edit**, **Workers R2 Storage Edit**, **Queues Edit**, and **Account Settings Read**. Add **Workers Routes Edit** for the target zone only if the agent should attach a custom domain or route. See Cloudflare's [token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) and [Workers roles](https://developers.cloudflare.com/workers/authorization/workers/).
-- **Runtime token** (stored as the Worker secret `CF_TOKEN`): use the domain permissions above. Add **Email Sending Edit** to send mail. It must cover the zones you will connect in Mailflare.
+- **Runtime token** (stored as the Worker secret `CF_TOKEN`): use the domain permissions above. Add **Email Sending Edit** to send mail. It must cover the zones you will connect in Cmail.
 
 ```text
 Install Cmail from https://github.com/MinhOmega/Cmail in my Cloudflare account.
@@ -92,9 +111,10 @@ in a command argument or a tracked file. Use the deployment token only for Wrang
 authentication (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID).
 
 Read README.md, docs/deployment.md, and wrangler.jsonc first. Keep the Worker name
-exactly mailflare. In the selected account, create or reuse the D1 database
-mailflare, R2 bucket mailflare-raw, and Queues mailflare-inbound,
-mailflare-outbound, and mailflare-agent. Set the D1 database_id in the local
+consistent with WORKER_NAME and the self-reference binding. Replace or remove
+the production routes. In the selected account, create or reuse the D1 database
+cmail, R2 bucket cmail-app-raw, and Queues cmail-app-inbound,
+cmail-app-outbound, and cmail-app-agent. Set the D1 database_id in the local
 Wrangler config without committing that account-specific ID. Install dependencies,
 run npm run deploy, and set the runtime CF_TOKEN as a Worker secret. Do not run
 remote D1 migrations manually; the /setup flow initializes the database.
@@ -108,8 +128,9 @@ open /setup, create the first admin account, and connect my domain there.
 Install dependencies, configure the Cloudflare bindings in `wrangler.jsonc`, and run:
 
 ```bash
-npm install
-npm run deploy:local
+npm ci
+npm run check:deploy
+npm run deploy
 ```
 
 The local deploy command builds with vinext and uploads the complete Worker with Wrangler. The Cloudflare Vite plugin generates `dist/server/wrangler.json` and redirects Wrangler to that build. It does not modify D1. The complete Worker is required because `worker.ts` also handles inbound email, queues, scheduled backups, and the real-time Durable Object.
@@ -153,19 +174,23 @@ When all four B2 variables (or the S3 ones) are present that storage replaces R2
 
 Cmail exports its D1 records as JSON and stores the backup files in the configured storage bucket (R2, or Backblaze B2 when configured). A cron trigger in `wrangler.jsonc` runs daily at 02:00 UTC and applies the schedule selected under **Admin → Backups**. Manual backups run the same record export directly from the admin API.
 
+A restore checks the input and writes a recovery copy under `backups/pre-restore/` before replacing any rows. These copies are separate from scheduled backups. Small D1 and SQLite restores of up to 4 MiB and 500 statements can roll back as a single batch. For larger restores, a failure after a batch commits may require manual recovery from the object key included in the error. Keep the bucket private and review its retention policy.
+
 Deploy the complete Worker with `npm run deploy` whenever the cron trigger is added or changed.
 
 After upgrading an existing installation and confirming the cron trigger is active, the old Workflow can be removed with `npx wrangler workflows delete cmail-database-backup`. Deleting it also removes its historical Workflow instances; backup files in storage and rows in Cmail's backup history are unaffected.
 
 ## Email assistant and MCP
 
-The assistant uses the Workers AI `AI` binding and a separate `cmail-agent` queue. Provision the queue in the Cloudflare account before deploying a configuration that declares it, and apply migration `0032_add_agentic_mail.sql` before opening the new UI on an existing database. The five-minute cron recovers pending auto-draft work; the 02:00 UTC cron still runs backups.
+The assistant uses the Workers AI `AI` binding and a separate `cmail-app-agent` queue. Provision the queue in the Cloudflare account before deploying a configuration that declares it, and apply migration `0032_add_agentic_mail.sql` before opening the new UI on an existing database. The five-minute cron recovers pending auto-draft work; the 02:00 UTC cron still runs backups.
 
 In the inbox, open **Assistant → Settings** for a mailbox, select its reviewer, and enable the assistant. Auto-drafting is a separate opt-in. It skips spam, automated mail, and mailboxes with out-of-office replies enabled. Generated replies appear as ordinary drafts assigned to the reviewer. The reviewer must open the draft and confirm the exact content before delivery.
 
 The assistant panel no longer exposes MCP key management. External MCP clients can still connect to `https://<your-cmail-origin>/mcp` with a mailbox-scoped Bearer key created through the authenticated `/api/agent/mcp-keys` endpoint. Keys can be listed and revoked through that endpoint; a new key is shown only once. The server uses Streamable HTTP and accepts clients that can set a Bearer header. Its `request_send` tool returns a Cmail review URL; the MCP key cannot confirm or deliver messages directly. MCP does not require Workers AI for read and draft tools.
 
-## Updating Cmail
+## Updating downstream installations
+
+The next instructions are for installations that deliberately mirror a source repository. For `MinhOmega/Cmail`, use [production deployment](#production-deployment).
 
 The **Update Cmail** button in the admin dashboard dispatches `.github/workflows/deploy-update.yml` in the installation repository. The workflow replaces the installation branch's complete tracked tree with the latest upstream source, commits that replacement, and pushes it. This avoids merge conflicts between independently created installation and upstream histories. Target-only committed files and code changes are intentionally removed; repository variables, secrets, and other GitHub or Cloudflare configuration remain unchanged. A connected Cloudflare Git integration then builds and deploys the change.
 
