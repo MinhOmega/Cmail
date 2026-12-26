@@ -2,12 +2,22 @@
   "name": "cmail",
   "version": "0.5.4",
   "private": true,
+  "description": "Self-hosted webmail for custom domains on Cloudflare Workers. Unified inbox, shared mailboxes, calendar, bookings, file storage, AI assistance and Web Push.",
+  "homepage": "https://mail.annamlabs.com/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MinhOmega/Cmail.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MinhOmega/Cmail/issues"
+  },
   "scripts": {
     "dev": "npm run db:bundle && vp dev --port 3000",
     "build": "npm run db:bundle && vp build",
     "build:next": "npm run db:bundle && CMAIL_RUNTIME=node next build",
     "start": "vp preview --port 3000",
     "lint": "vp lint .",
+    "check:deploy": "npm run db:bundle && node --test --test-reporter=dot tests/*.test.mjs && tsc --noEmit",
     "deploy": "npm run build && npm run deploy:worker",
     "deploy:worker": "wrangler deploy",
     "deploy:local": "npm run deploy",
@@ -39,7 +49,7 @@
       "NEXT_PUBLIC_TURNSTILE_SITE_KEY": {
         "description": "Cloudflare Turnstile public site key used by the login and first-run registration widgets."
       },
-      "CF_EMAIL_WORKER_NAME": {
+      "WORKER_NAME": {
         "description": "Worker name used when creating Cloudflare Email Routing rules. Set this to the deployed Worker name; if you rename the Worker, update this value too."
       },
       "GITHUB_UPDATE_TOKEN": {
