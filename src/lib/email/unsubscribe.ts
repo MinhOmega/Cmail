@@ -48,7 +48,8 @@ function isAllowedUnsubscribeUrl(value: string): boolean {
 }
 
 function getCandidates(value: string): string[] {
-	const bracketed = [...value.matchAll(/<([^>]+)>/g)].map((match) => normalizeCandidate(match[1] ?? ""));
+	// Do not rescan a run of unclosed brackets for each opening delimiter.
+	const bracketed = [...value.matchAll(/<([^<>]+)>/g)].map((match) => normalizeCandidate(match[1] ?? ""));
 	const bare = value.split(",").map(normalizeCandidate);
 	return [...bracketed, ...bare].filter(Boolean);
 }
