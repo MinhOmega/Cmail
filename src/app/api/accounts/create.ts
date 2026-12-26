@@ -14,22 +14,29 @@ import { ensureMailboxDomainRouting } from "@/lib/mailboxes/domain-addresses";
 import type { CreateUserAccountInput } from "./types";
 import { accountListItemFromUser, getDomainForAdmin } from "./utils";
 
+type AccountAdminActor = {
+	id: string;
+	canManageMailboxes: boolean;
+	createdByUserId: string | null;
+};
+
 /** Shared by dashboard and admin API/MCP account creation. */
-export async function createAccountResponse(env: CloudflareEnv, adminUserId: string, input: CreateUserAccountInput) {
+export async function createAccountResponse(env: CloudflareEnv, actor: AccountAdminActor, input: CreateUserAccountInput) {
 	const seatError = await getAccountSeatError(env);
 	if (seatError) return NextResponse.json({ error: seatError }, { status: 403 });
 	const db = getDb(env);
-	const primaryDomain = await getDomainForAdmin(db, adminUserId, input.domainId);
+	const adminUserId = actor.id;
+	const primaryDomain = await getDomainForAdmin(db, actor, input.domainId);
 	if (!primaryDomain) return NextResponse.json({ error: "Domain not found" }, { status: 404 });
 	const username = input.username.toLowerCase().trim();
 	const email = `${username}@${primaryDomain.hostname}`;
 	const requested = [{ domainId: primaryDomain.id, localPart: username }, ...input.aliases];
-	const ownedDomains = await db.select().from(domains).where(eq(domains.userId, adminUserId));
+	const ownedDomains = await db.select().from(domains).where(eq(domains.userId, primaryDomain.userId));
 	const byId = new Map(ownedDomains.map((domain) => [domain.id, domain]));
 	const seen = new Set<string>();
 	for (const [index, address] of requested.entries()) {
 		const domain = byId.get(address.domainId);
-		if (!domain || (index > 0 && domain.status !== "active")) {
+		if (!domain || domain.status === "error" || (index > 0 && domain.status !== "active")) {
 			return NextResponse.json({ error: "Choose an active alias domain owned by this admin account" }, { status: 400 });
 		}
 		const localPart = normalizeRecipientLocalPart(address.localPart);
@@ -43,7 +50,7 @@ export async function createAccountResponse(env: CloudflareEnv, adminUserId: str
 	const [registered] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
 	if (registered) return NextResponse.json({ error: "Email already registered" }, { status: 409 });
 	// A subquery avoids one bound parameter per selected domain.
-	const ownedDomainIds = db.select({ id: domains.id }).from(domains).where(eq(domains.userId, adminUserId));
+	const ownedDomainIds = db.select({ id: domains.id }).from(domains).where(eq(domains.userId, primaryDomain.userId));
 	const [existingMailboxes, existingAliases] = await Promise.all([
 		db.select({ domainId: mailboxes.domainId, localPart: mailboxes.localPart }).from(mailboxes).where(inArray(mailboxes.domainId, ownedDomainIds)),
 		db.select({ domainId: mailboxAliases.domainId, localPart: mailboxAliases.localPart }).from(mailboxAliases).where(inArray(mailboxAliases.domainId, ownedDomainIds)),

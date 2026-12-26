@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ArrowRight, CheckCircle2, LoaderCircle, MailPlus, XCircle } from "@/components/icons";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useLanguage } from "@/components/language-provider";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
@@ -49,29 +49,16 @@ export function RegisterClient() {
   const [loading, setLoading] = useState(false);
   const [turnstileReset, setTurnstileReset] = useState(0);
 
+  const prepareOnMount = useEffectEvent(runPreparation);
   useEffect(() => {
-    void runPreparation();
+    void prepareOnMount();
   }, []);
 
   const accountDomain = setupDomain ?? primaryDomain;
 
   useEffect(() => {
-    if (step !== 3 || !accountDomain) return;
-    if (setupSkipDns) {
-      // DNS is skipped, so there is nothing on the zone to check.
-      setMxChecking(false);
-      setMxRecordsExist(false);
-      setReplaceMxRecords(false);
-      setError(null);
-      return;
-    }
-
+    if (step !== 3 || !accountDomain || setupSkipDns) return;
     let active = true;
-    setMxChecking(true);
-    setMxRecordsExist(null);
-    setReplaceMxRecords(false);
-    setError(null);
-
     void checkExistingMx(accountDomain)
       .then(({ ok, data }) => {
         if (!active) return;
@@ -127,10 +114,17 @@ export function RegisterClient() {
 
     const hostname = String(new FormData(e.currentTarget).get("domain") ?? "").toLowerCase().trim();
     if (skipDns) {
+      const { ok, data } = await submitPrimaryDomain(hostname, true);
       setLoading(false);
-      setSetupDomain(hostname);
+      if (!ok || !data.domain) {
+        setError(typeof data.error === "string" ? data.error : t("setup.domainFailed"));
+        return;
+      }
+      setSetupDomain(data.domain.hostname);
       setSetupEnableSending(true);
       setSetupSkipDns(true);
+      setMxChecking(false);
+      setMxRecordsExist(false);
       setStep(3);
       return;
     }
@@ -405,7 +399,7 @@ export function RegisterClient() {
 							{t("setup.checkingMx")}
 						</div>
 					)}
-					{mxRecordsExist === false && (
+					{mxRecordsExist === false && !setupSkipDns && (
 						<div className="flex items-center gap-3 rounded-2xl bg-green-50 px-4 py-3 text-sm text-green-700">
 							<CheckCircle2 className="h-4 w-4" />
 							{t("setup.noMx")}
@@ -480,7 +474,11 @@ export function RegisterClient() {
 							type="button"
 							variant="outline"
 							className="h-11 w-full rounded-full px-6 active:scale-[0.98]"
-							onClick={() => setMxCheckRevision((value) => value + 1)}
+							onClick={() => {
+								setMxChecking(true);
+								setError(null);
+								setMxCheckRevision((value) => value + 1);
+							}}
 						>
 							{t("setup.checkMxAgain")}
 						</Button>

@@ -60,14 +60,15 @@ export default function AccountsPage() {
 			const response = await authFetch("/api/domains");
 			const data = (await response.json()) as { domains?: Domain[]; error?: string };
 			if (!response.ok) throw new Error(data.error ?? t("accounts.domainsFailed"));
-			setDomains(data.domains ?? []);
-			setDomainId(data.domains?.[0]?.id ?? "");
+			const available = (data.domains ?? []).filter((domain) => domain.status !== "error");
+			setDomains(available);
+			setDomainId(available[0]?.id ?? "");
 		}).catch((error) => {
 			const text = error instanceof Error ? error.message : t("accounts.loadFailed");
 			setTeamRequired(/(pro|team) license/i.test(text) && !/seats/i.test(text));
 			setMessage(text);
 		}).finally(() => setLoading(false));
-	}, []);
+	}, [t]);
 
 	async function createAccount(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();

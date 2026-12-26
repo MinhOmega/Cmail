@@ -5,7 +5,9 @@ import { domains, mailboxAliases, mailboxes } from "@/db/schema";
 import { requireUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import { normalizeRecipientLocalPart, parseRecipientAddress } from "@/lib/email/recipient-address";
 import { newId } from "@/lib/ids";
+import { findAddressConflict, getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { getMailboxSettingsAccess } from "@/lib/mailboxes/settings-access";
 import { createMailboxAliasSchema } from "@/lib/validators";
 import type { MailboxRouteParams } from "../types";
@@ -35,6 +37,27 @@ async function getDomainOwnerId(db: ReturnType<typeof getDb>, domainId: string) 
 	return domain?.userId ?? null;
 }
 
+/** An alias is a new address, so it follows the same rule as creating a mailbox on the domain. */
+function canCreateAddressesOn(user: Awaited<ReturnType<typeof requireUser>>, domainOwnerId: string) {
+	return domainOwnerId === user.id || (user.canManageMailboxes && !!user.createdByUserId && domainOwnerId === user.createdByUserId);
+}
+
+/** Another mailbox that receives this address through "Use all domains", which an alias would silently take over. */
+async function findAllDomainsMailboxFor(db: ReturnType<typeof getDb>, mailboxId: string, address: string) {
+	const target = parseRecipientAddress(address);
+	if (!target) return null;
+	const candidates = await db
+		.select({ id: mailboxes.id, domainId: mailboxes.domainId, localPart: mailboxes.localPart, useAllDomains: mailboxes.useAllDomains })
+		.from(mailboxes)
+		.where(and(eq(mailboxes.useAllDomains, true), ne(mailboxes.id, mailboxId)));
+	for (const candidate of candidates) {
+		if (normalizeRecipientLocalPart(candidate.localPart) !== target.localPart) continue;
+		const addresses = await getMailboxDomainAddresses(db, candidate);
+		if (addresses.some((item) => parseRecipientAddress(item)?.normalizedAddress === target.normalizedAddress)) return candidate;
+	}
+	return null;
+}
+
 function listMailboxAliases(db: ReturnType<typeof getDb>, mailboxId: string) {
 	return db
 		.select({
@@ -60,7 +83,7 @@ export async function GET(request: Request, { params }: MailboxRouteParams) {
 	const ownerId = await getDomainOwnerId(db, mailbox.domainId);
 	const [aliases, availableDomains] = await Promise.all([
 		listMailboxAliases(db, id),
-		ownerId
+		ownerId && canCreateAddressesOn(user, ownerId)
 			? db
 					.select({ id: domains.id, hostname: domains.hostname })
 					.from(domains)
@@ -85,7 +108,7 @@ export async function POST(request: Request, { params }: MailboxRouteParams) {
 	if (!mailbox) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
 
 	const ownerId = await getDomainOwnerId(db, mailbox.domainId);
-	const [domain] = ownerId
+	const [domain] = ownerId && canCreateAddressesOn(user, ownerId)
 		? await db
 				.select({ id: domains.id, hostname: domains.hostname, zoneId: domains.zoneId })
 				.from(domains)
@@ -99,21 +122,12 @@ export async function POST(request: Request, { params }: MailboxRouteParams) {
 	if (!domain) return NextResponse.json({ error: "Domain not found" }, { status: 404 });
 
 	const { localPart } = parsed.data;
-	const [existingMailbox] = await db
-		.select({ id: mailboxes.id })
-		.from(mailboxes)
-		.where(and(eq(mailboxes.domainId, domain.id), eq(mailboxes.localPart, localPart)))
-		.limit(1);
-	if (existingMailbox) {
-		return NextResponse.json({ error: "A mailbox already uses this address" }, { status: 409 });
-	}
-	const [existingAlias] = await db
-		.select({ id: mailboxAliases.id })
-		.from(mailboxAliases)
-		.where(and(eq(mailboxAliases.domainId, domain.id), eq(mailboxAliases.localPart, localPart)))
-		.limit(1);
-	if (existingAlias) {
-		return NextResponse.json({ error: "An alias already uses this address" }, { status: 409 });
+	const conflict = await findAddressConflict(db, domain.id, localPart);
+	if (conflict === "invalid") return NextResponse.json({ error: "Enter a valid alias username" }, { status: 400 });
+	if (conflict === "mailbox") return NextResponse.json({ error: "A mailbox already uses this address" }, { status: 409 });
+	if (conflict === "alias") return NextResponse.json({ error: "An alias already uses this address" }, { status: 409 });
+	if (await findAllDomainsMailboxFor(db, id, `${localPart}@${domain.hostname}`)) {
+		return NextResponse.json({ error: "Another mailbox already receives this address" }, { status: 409 });
 	}
 
 	const aliasId = newId("als");

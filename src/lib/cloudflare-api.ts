@@ -3,6 +3,7 @@ import type {
 	CfEmailRoutingRule,
 	CfEmailRoutingRuleChange,
 	CfResponse,
+	CfResultInfo,
 	CfSendingSubdomain,
 } from "@/lib/cloudflare-api.types";
 import {
@@ -16,13 +17,16 @@ import { CloudflareApiError } from "@/lib/cloudflare-api-error";
 import { getZoneLookupCandidates } from "@/lib/domains/utils";
 export type { CfDnsRecord } from "@/lib/cloudflare-api.types";
 
-export async function cfRequest<T>(
+const CF_REQUEST_TIMEOUT_MS = 30_000;
+
+async function cfRequestWithInfo<T>(
 	env: CloudflareEnv,
 	path: string,
 	init?: RequestInit,
-): Promise<T> {
+): Promise<{ result: T; resultInfo?: CfResultInfo }> {
 	const auth = getCloudflareAuth(env);
 	const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+		signal: AbortSignal.timeout(CF_REQUEST_TIMEOUT_MS),
 		...init,
 		headers: {
 			...getCloudflareAuthHeaders(auth),
@@ -30,9 +34,18 @@ export async function cfRequest<T>(
 			...(init?.headers ?? {}),
 		},
 	});
-	const json = (await res.json()) as CfResponse<T>;
+	// Cloudflare answers incidents with an HTML page; report it as an API error, not a parse error.
+	const json = (await res.json().catch(() => null)) as CfResponse<T> | null;
+	if (!json) {
+		throw new CloudflareApiError(
+			`Cloudflare API ${path} returned ${res.status} ${res.statusText} without a JSON body`.trim(),
+			res.status,
+			path,
+			[],
+		);
+	}
 
-	if (!json.success) {
+	if (!res.ok || !json.success) {
 		throw new CloudflareApiError(
 			`${formatCloudflareError(path, res.status, res.statusText, json.errors ?? [])}${getCloudflareAuthHint(json.errors ?? [], path)}`,
 			res.status,
@@ -40,7 +53,15 @@ export async function cfRequest<T>(
 			json.errors ?? [],
 		);
 	}
-	return json.result;
+	return { result: json.result, resultInfo: json.result_info };
+}
+
+export async function cfRequest<T>(
+	env: CloudflareEnv,
+	path: string,
+	init?: RequestInit,
+): Promise<T> {
+	return (await cfRequestWithInfo<T>(env, path, init)).result;
 }
 
 export async function getZone(
@@ -161,11 +182,26 @@ export async function getEmailRoutingSettings(
 	);
 }
 
+const RULES_PER_PAGE = 50;
+const MAX_RULE_PAGES = 100;
+
+/**
+ * Every routing rule in the zone; the API returns them one page at a time.
+ * Throws when the page cap is hit: callers decide whether a rule exists from
+ * this list, and a partial list would make them create duplicates.
+ */
 export async function listEmailRoutingRules(env: CloudflareEnv, zoneId: string) {
-	return cfRequest<CfEmailRoutingRule[]>(
-		env,
-		`/zones/${zoneId}/email/routing/rules`,
-	);
+	const rules: CfEmailRoutingRule[] = [];
+	for (let page = 1; page <= MAX_RULE_PAGES; page += 1) {
+		const { result, resultInfo } = await cfRequestWithInfo<CfEmailRoutingRule[]>(
+			env,
+			`/zones/${zoneId}/email/routing/rules?page=${page}&per_page=${RULES_PER_PAGE}`,
+		);
+		rules.push(...result);
+		const lastPage = resultInfo?.total_pages !== undefined ? page >= resultInfo.total_pages : result.length < RULES_PER_PAGE;
+		if (lastPage || result.length === 0) return rules;
+	}
+	throw new Error(`Email routing rules for zone ${zoneId} span more than ${MAX_RULE_PAGES} pages`);
 }
 
 export async function deleteEmailRoutingRule(
@@ -215,33 +251,46 @@ function isWorkerRouteForAddress(
 	return Boolean(routesAddress && sendsToWorker);
 }
 
+/** One rules listing per zone, shared by the calls of a single operation. */
+export type EmailRoutingRuleCache = Map<string, Promise<CfEmailRoutingRule[]>>;
+
+export function listEmailRoutingRulesCached(env: CloudflareEnv, zoneId: string, cache?: EmailRoutingRuleCache) {
+	if (!cache) return listEmailRoutingRules(env, zoneId);
+	let listing = cache.get(zoneId);
+	if (!listing) {
+		listing = listEmailRoutingRules(env, zoneId);
+		cache.set(zoneId, listing);
+		// A failed listing must not stay cached for the next address.
+		listing.catch(() => cache.delete(zoneId));
+	}
+	return listing;
+}
+
 export async function ensureEmailRoutingRuleToWorker(
 	env: CloudflareEnv,
 	zoneId: string,
 	address: string,
 	changes?: CfEmailRoutingRuleChange[],
+	ruleCache?: EmailRoutingRuleCache,
 ) {
 	if (zoneId === "manual") return;
 	const normalized = address.toLowerCase();
 	const workerName = getEmailWorkerName(env);
-	const rules = await listEmailRoutingRules(env, zoneId);
-	const existing =
-		rules.find((rule) => isWorkerRouteForAddress(rule, normalized, workerName)) ??
-		// Heal rules still pointing at a stale/different worker name (e.g. a previous
-		// deployment name or the other instance) instead of failing with a 409 duplicate.
-		rules.find(
-			(rule) =>
-				rule.matchers?.some(
-					(matcher) => matcher.type === "literal" && matcher.field === "to" && matcher.value?.toLowerCase() === normalized,
-				) && rule.actions?.some((action) => action.type === "worker"),
-		);
+	const rules = await listEmailRoutingRulesCached(env, zoneId, ruleCache);
+	const existing = rules.find((rule) => isWorkerRouteForAddress(rule, normalized, workerName));
+	if (!existing && rules.some((rule) => rule.matchers?.some(
+		(matcher) => matcher.type === "literal" && matcher.field === "to" && matcher.value?.toLowerCase() === normalized,
+	))) {
+		// A rule belonging to another Worker or forwarding destination is not ours to take over.
+		throw new Error(`A different Cloudflare Email Routing rule already handles ${normalized}. Check its destination before retrying.`);
+	}
 
 	if (existing?.enabled) return existing;
-	if (existing?.id) {
-		changes?.push({ zoneId, ruleId: existing.id, previous: existing });
-		return cfRequest<CfEmailRoutingRule>(
+	const existingId = existing?.id ?? existing?.tag;
+	if (existing && existingId) {
+		const updated = await cfRequest<CfEmailRoutingRule>(
 			env,
-			`/zones/${zoneId}/email/routing/rules/${existing.id}`,
+			`/zones/${zoneId}/email/routing/rules/${existingId}`,
 			{
 				method: "PUT",
 				body: JSON.stringify({
@@ -253,10 +302,13 @@ export async function ensureEmailRoutingRuleToWorker(
 				}),
 			},
 		);
+		changes?.push({ zoneId, ruleId: existingId, previous: existing });
+		return updated;
 	}
 
 	const created = await createEmailRoutingRuleToWorker(env, zoneId, normalized);
-	if (created.id) changes?.push({ zoneId, ruleId: created.id });
+	const createdId = created.id ?? created.tag;
+	if (createdId) changes?.push({ zoneId, ruleId: createdId });
 	return created;
 }
 
@@ -287,7 +339,8 @@ export async function deleteEmailRoutingRuleForAddress(
 	const workerName = getEmailWorkerName(env);
 	const rules = await listEmailRoutingRules(env, zoneId);
 	const existing = rules.find((rule) => isWorkerRouteForAddress(rule, normalized, workerName));
-	if (!existing?.id) return false;
-	await deleteEmailRoutingRule(env, zoneId, existing.id);
+	const ruleId = existing?.id ?? existing?.tag;
+	if (!ruleId) return false;
+	await deleteEmailRoutingRule(env, zoneId, ruleId);
 	return true;
 }

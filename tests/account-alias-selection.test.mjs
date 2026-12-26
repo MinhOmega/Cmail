@@ -19,6 +19,8 @@ await build({
 			export { createUserAccountSchema } from "./src/lib/validators.ts";
 			export { POST as dashboardCreate } from "./src/app/api/accounts/route.ts";
 			export { POST as apiCreate } from "./src/app/api/v1/accounts/route.ts";
+			export { POST as dashboardCreateMailbox } from "./src/app/api/mailboxes/route.ts";
+			export { POST as apiCreateMailbox } from "./src/app/api/v1/mailboxes/route.ts";
 			export { registerAdminMcpTools } from "./src/lib/mcp/admin-tools.ts";
 			export { getMailboxDomainAddresses } from "./src/lib/mailboxes/domain-addresses.ts";
 			export { resolveInboundAddress } from "./src/lib/email/routing.ts";
@@ -40,10 +42,11 @@ await build({
 const {
 	SqliteDatabase, applyMigrations, getDb, createSession, generateApiKey, createUserAccountSchema,
 	dashboardCreate, apiCreate, registerAdminMcpTools, getMailboxDomainAddresses, resolveInboundAddress, getAuthorizedSenderAddress,
+	dashboardCreateMailbox, apiCreateMailbox,
 } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
 const key = generateApiKey();
 
-async function fixture(t, { rules = [], failAddress, slowAddress } = {}) {
+async function fixture(t, { rules = [], failAddress, slowAddress, deniedZone, deniedWriteZone } = {}) {
 	const database = new SqliteDatabase(":memory:");
 	t.after(() => database.db.close());
 	await applyMigrations(database, join(root, "drizzle/migrations"));
@@ -58,7 +61,7 @@ async function fixture(t, { rules = [], failAddress, slowAddress } = {}) {
 			('foreign', 'other', 'foreign.test', 'zone-foreign', 'active', 1);
 	`);
 	database.db.prepare("INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-		.run("key", "admin", "Test", key.prefix, key.hash, '["accounts"]', 1);
+		.run("key", "admin", "Test", key.prefix, key.hash, '["accounts","mailboxes"]', 1);
 	const env = { DB: database, CF_TOKEN: "test-only", CMAIL_RUNTIME: "node", ENABLE_FORWARDING: "true", ENABLE_BRANDING: "true", ENABLE_MULTIUSER: "true", ENABLE_SHARED_MAILBOXES: "true" };
 	globalThis.__cmailNodeEnv = env;
 	t.after(() => { delete globalThis.__cmailNodeEnv; });
@@ -75,6 +78,9 @@ async function fixture(t, { rules = [], failAddress, slowAddress } = {}) {
 		const method = init.method ?? "GET";
 		const body = init.body ? JSON.parse(init.body) : null;
 		calls.push({ method, zoneId, ruleId, body });
+		if (zoneId === deniedZone || (method !== "GET" && zoneId === deniedWriteZone)) {
+			return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
+		}
 		if (method === "GET") return Response.json({ success: true, result: structuredClone(currentRules.filter((rule) => rule.zoneId === zoneId)) });
 		const address = body?.matchers?.[0]?.value;
 		if (slowAddress && address === slowAddress) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -102,7 +108,15 @@ async function fixture(t, { rules = [], failAddress, slowAddress } = {}) {
 		const row = database.db.prepare("SELECT * FROM mailboxes WHERE local_part = 'sam'").get();
 		return row && { id: row.id, userId: row.user_id, domainId: row.domain_id, localPart: row.local_part, useAllDomains: !!row.use_all_domains };
 	};
-	return { database, env, db: getDb(env), post, mailbox, calls, currentRules };
+	const postMailbox = (kind, overrides = {}) => {
+		const handler = kind === "dashboard" ? dashboardCreateMailbox : apiCreateMailbox;
+		return handler(new Request(`https://cmail.test/api/${kind === "dashboard" ? "" : "v1/"}mailboxes`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${kind === "dashboard" ? session : key.fullKey}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ localPart: "Sam", domainId: "one", displayName: "Sam", ...overrides }),
+		}));
+	};
+	return { database, env, db: getDb(env), post, postMailbox, mailbox, calls, currentRules };
 }
 
 for (const kind of ["dashboard", "api"]) {
@@ -216,6 +230,101 @@ function workerRule(id, address, enabled) {
 	return { id, zoneId: "zone-one", enabled, name: "Existing route", priority: 20, actions: [{ type: "worker", value: ["cmail"] }], matchers: [{ type: "literal", field: "to", value: address }] };
 }
 
+for (const kind of ["dashboard", "api"]) {
+	const status = kind === "dashboard" ? 200 : 201;
+	test(`${kind}: creating a mailbox on one domain skips unrelated zones and reuses a previous route`, async (t) => {
+		const original = workerRule("old", "sam@one.test", true);
+		const f = await fixture(t, { deniedZone: "zone-two", rules: [original] });
+		const response = await f.postMailbox(kind, { useAllDomains: false });
+		assert.equal(response.status, status);
+		const mailbox = f.mailbox();
+		assert.deepEqual(await response.json(), { id: mailbox.id, address: "sam@one.test", type: "personal" });
+		assert.equal(mailbox.useAllDomains, false);
+		assert.deepEqual(await getMailboxDomainAddresses(f.db, mailbox), ["sam@one.test"]);
+		assert.equal((await resolveInboundAddress(f.db, "sam@one.test")).mailbox.mailboxId, mailbox.id);
+		assert.equal(await resolveInboundAddress(f.db, "sam@two.test"), null);
+		assert.deepEqual(f.calls.map(({ method, zoneId }) => [method, zoneId]), [["GET", "zone-one"]]);
+		assert.deepEqual(f.currentRules, [original]);
+	});
+
+	test(`${kind}: mailbox creation without useAllDomains keeps the previous all-domain default`, async (t) => {
+		const f = await fixture(t);
+		assert.equal((await f.postMailbox(kind)).status, status);
+		assert.equal(f.mailbox().useAllDomains, true);
+		assert.deepEqual(f.currentRules.map((rule) => rule.matchers[0].value).sort(), ["sam@one.test", "sam@two.test"]);
+		assert.equal((await f.postMailbox(kind)).status, 409);
+		assert.equal((await f.postMailbox(kind, { localPart: "s.am+inbox" })).status, 409);
+	});
+
+	test(`${kind}: domains in error are blocked as the primary domain and skipped as secondary domains`, async (t) => {
+		const f = await fixture(t, { deniedZone: "zone-two" });
+		f.database.db.exec("UPDATE domains SET status = 'error' WHERE id = 'two'");
+		const response = await f.postMailbox(kind, { domainId: "two", useAllDomains: false });
+		assert.equal(response.status, 409);
+		assert.match((await response.json()).error, /two\.test/);
+		assert.equal(f.mailbox(), undefined);
+		assert.equal(f.calls.length, 0);
+		assert.equal((await f.postMailbox(kind, { useAllDomains: true })).status, status);
+		assert.deepEqual(await getMailboxDomainAddresses(f.db, f.mailbox()), ["sam@one.test"]);
+		assert.ok(f.calls.every(({ zoneId }) => zoneId === "zone-one"));
+	});
+
+	test(`${kind}: a routing read denied on another selected zone leaves no mailbox or rule`, async (t) => {
+		const f = await fixture(t, { deniedZone: "zone-two" });
+		const response = await f.postMailbox(kind, { useAllDomains: true });
+		assert.equal(response.status, 502);
+		assert.match((await response.json()).error, /two\.test.*403.*Email Routing Rules Edit/);
+		assert.ok(f.calls.every(({ method }) => method === "GET"));
+		assert.equal(f.mailbox(), undefined);
+		assert.deepEqual(f.currentRules, []);
+	});
+
+	test(`${kind}: a denied routing write rolls back a slower successful rule on another zone`, async (t) => {
+		const f = await fixture(t, { deniedWriteZone: "zone-two", slowAddress: "sam@one.test" });
+		assert.equal((await f.postMailbox(kind, { useAllDomains: true })).status, 502);
+		assert.equal(f.mailbox(), undefined);
+		assert.deepEqual(f.currentRules, []);
+		assert.ok(f.calls.some(({ method, zoneId }) => method === "DELETE" && zoneId === "zone-one"));
+	});
+
+	test(`${kind}: mailbox rollback restores a disabled rule instead of deleting it`, async (t) => {
+		const original = workerRule("old", "sam@one.test", false);
+		const f = await fixture(t, { deniedWriteZone: "zone-two", rules: [original] });
+		assert.equal((await f.postMailbox(kind, { useAllDomains: true })).status, 502);
+		assert.equal(f.mailbox(), undefined);
+		assert.deepEqual(f.currentRules, [original]);
+		assert.equal(f.calls.filter(({ method }) => method === "PUT").length, 2);
+	});
+
+	test(`${kind}: invalid mailbox input and domains outside the admin's control fail before routing`, async (t) => {
+		const f = await fixture(t);
+		for (const invalid of [{ localPart: "bob smith" }, { localPart: "a@b" }, { localPart: "...+tag" }, { useAllDomains: "false" }]) {
+			assert.equal((await f.postMailbox(kind, invalid)).status, 400);
+		}
+		assert.equal((await f.postMailbox(kind, { domainId: "foreign" })).status, 404);
+		assert.equal(f.calls.length, 0);
+		assert.equal(f.mailbox(), undefined);
+		assert.equal((await f.postMailbox(kind, { localPart: "john.doe+tag", useAllDomains: false })).status, status);
+		assert.deepEqual(f.currentRules.map((rule) => rule.matchers[0].value), ["john.doe+tag@one.test"]);
+	});
+}
+
+test("a denied primary zone fails creation without granting an unroutable mailbox", async (t) => {
+	const f = await fixture(t, { deniedZone: "zone-one" });
+	assert.equal((await f.postMailbox("dashboard", { useAllDomains: false })).status, 502);
+	assert.equal(f.mailbox(), undefined);
+	assert.deepEqual(f.currentRules, []);
+});
+
+test("mailbox creation reports failed cleanup and still rolls back the routing changes", async (t) => {
+	const f = await fixture(t, { deniedWriteZone: "zone-two" });
+	f.database.db.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON mailboxes BEGIN SELECT RAISE(ABORT, 'Simulated delete failure'); END");
+	const response = await f.postMailbox("api", { useAllDomains: true });
+	assert.equal(response.status, 502);
+	assert.match((await response.json()).error, /cleanup could not finish/);
+	assert.deepEqual(f.currentRules, []);
+});
+
 for (const enabled of [true, false]) {
 	test(`routing failure cleans up completed requests and preserves a previously ${enabled ? "enabled" : "disabled"} rule`, async (t) => {
 		const original = workerRule("old", "sam@one.test", enabled);
@@ -278,3 +387,23 @@ test("the all-domain boolean rejects truthy strings", () => {
 	const input = { username: "sam", domainId: "one", password: "test-password" };
 	assert.equal(createUserAccountSchema.safeParse({ ...input, useAllDomains: "false" }).success, false);
 });
+
+for (const kind of ["dashboard", "api"]) {
+	test(`${kind}: mailbox manager may create accounts on the creator's domains`, async (t) => {
+		const f = await fixture(t);
+		f.database.db.exec(`
+			INSERT INTO users (id, email, password_hash, name, role, can_manage_mailboxes, can_manage_domains, can_manage_users, created_by_user_id, created_at)
+			VALUES ('manager', 'manager@one.test', 'hash', 'Manager', 'admin', 1, 1, 1, 'admin', 1)
+		`);
+		const managerKey = generateApiKey();
+		f.database.db.prepare("INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+			.run("manager-key", "manager", "Manager", managerKey.prefix, managerKey.hash, '["accounts"]', 1);
+		const managerSession = await createSession(f.env, "manager");
+		const token = kind === "dashboard" ? managerSession : managerKey.fullKey;
+		const created = await f.post(kind, { useAllDomains: false }, token);
+		assert.equal(created.status, 201, await created.clone().text());
+		assert.equal(f.mailbox().domainId, "one");
+		assert.equal((await f.post(kind, { username: "foreign", domainId: "foreign", useAllDomains: false }, token)).status, 404);
+		assert.equal((await f.post(kind, { username: "solo", domainId: "two", useAllDomains: false }, token)).status, 201);
+	});
+}

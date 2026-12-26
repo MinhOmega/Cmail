@@ -1,10 +1,31 @@
 import { and, eq } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { domains, mailboxAliases, mailboxes } from "@/db/schema";
-import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import { CloudflareApiError } from "@/lib/cloudflare-api-error";
+import {
+	deleteEmailRoutingRuleForAddress,
+	ensureEmailRoutingRuleToWorker,
+	listEmailRoutingRulesCached,
+	rollbackEmailRoutingRuleChanges,
+	type EmailRoutingRuleCache,
+} from "@/lib/cloudflare-api";
 import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import type { MailboxDomainAddressInput } from "./domain-addresses-types";
 import type { CfEmailRoutingRuleChange } from "@/lib/cloudflare-api.types";
+
+/** Match explicit owners exactly as inbound routing does, including dotted and +tag variants. */
+export async function findAddressConflict(db: AppDatabase, domainId: string, localPart: string) {
+	const normalized = normalizeRecipientLocalPart(localPart);
+	if (!normalized) return "invalid";
+	const [primary, aliases] = await Promise.all([
+		db.select({ localPart: mailboxes.localPart }).from(mailboxes).where(eq(mailboxes.domainId, domainId)),
+		db.select({ localPart: mailboxAliases.localPart }).from(mailboxAliases).where(eq(mailboxAliases.domainId, domainId)),
+	]);
+	const matches = (row: { localPart: string }) => normalizeRecipientLocalPart(row.localPart) === normalized;
+	if (primary.some(matches)) return "mailbox";
+	if (aliases.some(matches)) return "alias";
+	return null;
+}
 
 export async function getMailboxAliasAddresses(
 	db: AppDatabase,
@@ -77,6 +98,7 @@ export async function ensureMailboxDomainRouting(
 	db: AppDatabase,
 	mailbox: MailboxDomainAddressInput,
 	changes?: CfEmailRoutingRuleChange[],
+	ruleCache: EmailRoutingRuleCache = new Map(),
 ): Promise<void> {
 	const addresses = await getMailboxDomainAddresses(db, mailbox);
 	if (addresses.length === 0) return;
@@ -92,17 +114,50 @@ export async function ensureMailboxDomainRouting(
 		.where(eq(domains.userId, primaryDomain.userId));
 	const domainsByHostname = new Map(availableDomains.map((domain) => [domain.hostname.toLowerCase(), domain]));
 
-	// Wait for every request before a caller rolls back a failed attempt.
-	const results = await Promise.allSettled(
-		addresses.map(async (address) => {
-			const hostname = address.slice(address.lastIndexOf("@") + 1);
-			const domain = domainsByHostname.get(hostname);
-			// Worker routes only matter when Cloudflare is what receives this domain's mail.
-			if (domain && domain.receivingProvider === "cloudflare") await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, changes);
-		}),
-	);
+	const targets = addresses.flatMap((address) => {
+		const hostname = address.slice(address.lastIndexOf("@") + 1);
+		const domain = domainsByHostname.get(hostname);
+		return domain?.receivingProvider === "cloudflare" && domain.zoneId !== "manual"
+			? [{ address, hostname, zoneId: domain.zoneId }]
+			: [];
+	});
+
+	// Read every selected zone before mutating any. A stale zone or a scoped token
+	// must not leave a new rule on the primary domain. Reuse the reads for writes.
+	const zones = new Map(targets.map(({ zoneId, hostname }) => [zoneId, hostname]));
+	await Promise.all(Array.from(zones, async ([zoneId, hostname]) => {
+		try {
+			await listEmailRoutingRulesCached(env, zoneId, ruleCache);
+		} catch (error) {
+			throw routingError(hostname, error);
+		}
+	}));
+
+	// Account and mailbox creation own their rollback. For standalone settings
+	// updates, compensate here after every write (including slow ones) settles.
+	const applied = changes ?? [];
+	const results = await Promise.allSettled(targets.map(async ({ zoneId, address, hostname }) => {
+		try {
+			await ensureEmailRoutingRuleToWorker(env, zoneId, address, applied, ruleCache);
+		} catch (error) {
+			throw routingError(hostname, error);
+		}
+	}));
 	const failure = results.find((result) => result.status === "rejected");
-	if (failure?.status === "rejected") throw failure.reason;
+	if (failure) {
+		if (!changes) await rollbackEmailRoutingRuleChanges(env, applied);
+		throw failure.reason;
+	}
+}
+
+function routingError(hostname: string, error: unknown) {
+	if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
+		return new Error(
+			`Cloudflare denied Email Routing access for ${hostname} (HTTP ${error.status}). Check that the zone is active in your account and the Worker token has Email Routing Rules Edit for this zone.`,
+			{ cause: error },
+		);
+	}
+	return error;
 }
 
 export async function removeMailboxDomainRouting(

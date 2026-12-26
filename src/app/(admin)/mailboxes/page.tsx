@@ -4,10 +4,11 @@ import { mobilePrimaryActionClass } from "@/components/page-header-utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Plus, UsersRound } from "@/components/icons";
 import { useLanguage } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
 	Dialog,
 	DialogContent,
@@ -32,10 +33,11 @@ export default function MailboxesPage() {
 	const qc = useQueryClient();
 	const router = useRouter();
 	const base = getMailboxesBase(usePathname());
-	const [displayName, setDisplayName] = useState("");
+	const [editedName, setDisplayName] = useState<string | null>(null);
 	const [localPart, setLocalPart] = useState("");
 	const [domainId, setDomainId] = useState("");
-	const [ownerUserId, setOwnerUserId] = useState("");
+	const [useAllDomains, setUseAllDomains] = useState(false);
+	const [selectedOwner, setOwnerUserId] = useState("");
 	const [mailboxType, setMailboxType] = useState<"personal" | "shared">("personal");
 	const [createOpen, setCreateOpen] = useState(false);
 
@@ -47,11 +49,8 @@ export default function MailboxesPage() {
 		},
 	});
 
-	useEffect(() => {
-		if (!createOpen) return;
-		setDisplayName((currentName) => currentName || account.data?.user?.name?.trim() || "");
-		setOwnerUserId((currentId) => currentId || account.data?.user?.id || "");
-	}, [account.data?.user?.id, account.data?.user?.name, createOpen]);
+	const displayName = editedName ?? account.data?.user?.name?.trim() ?? "";
+	const ownerUserId = selectedOwner || account.data?.user?.id || "";
 
 	const accounts = useQuery({
 		queryKey: ["accounts", "mailbox-owners"],
@@ -86,6 +85,7 @@ export default function MailboxesPage() {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					domainId,
+					useAllDomains,
 					...(mailboxType === "personal" ? { ownerUserId } : {}),
 					localPart,
 					displayName: displayName.trim(),
@@ -94,9 +94,10 @@ export default function MailboxesPage() {
 			});
 			const json = (await res.json()) as { id?: string; error?: string };
 			if (!res.ok) throw new Error(json.error ?? t("mailboxes.failed"));
-			setDisplayName("");
+			setDisplayName(null);
 			setLocalPart("");
 			setDomainId("");
+			setUseAllDomains(false);
 			setOwnerUserId("");
 			return json.id;
 		},
@@ -112,6 +113,8 @@ export default function MailboxesPage() {
 	const domainMap = new Map(
 		(domains.data?.domains ?? []).map((d) => [d.id, d.hostname]),
 	);
+	const availableDomains = (domains.data?.domains ?? []).filter((domain) => domain.status !== "error");
+	const selectedDomain = availableDomains.find((domain) => domain.id === domainId);
 	const mailboxOwners = [...(accounts.data?.accounts ?? [])];
 	if (account.data?.user?.id && !mailboxOwners.some((owner) => owner.id === account.data?.user?.id)) {
 		mailboxOwners.unshift({
@@ -126,7 +129,13 @@ export default function MailboxesPage() {
 		<div className="space-y-6">
 			<div className="flex items-center justify-between gap-4">
 				<h1 className="text-2xl md:text-3xl font-medium">{t("mailboxes.title")}</h1>
-				<Dialog open={createOpen} onOpenChange={setCreateOpen}>
+				<Dialog open={createOpen} onOpenChange={(open) => {
+					setCreateOpen(open);
+					if (!open) {
+						setUseAllDomains(false);
+						if (create.isError) create.reset();
+					}
+				}}>
 					<DialogTrigger asChild>
 						<Button className={mobilePrimaryActionClass}>
 							<Plus className="h-4 w-4" />
@@ -204,11 +213,11 @@ export default function MailboxesPage() {
 										aria-label={t("accounts.domain")}
 										containerClassName="min-w-0 max-w-[55%] shrink-0 rounded-none border-0 px-0"
 										className="bg-transparent px-3 text-sm text-neutral-700 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-										value={domainId}
+										value={selectedDomain?.id ?? ""}
 										onChange={(event) => setDomainId(event.target.value)}
 									>
 										<option value="">{t("accounts.selectDomain")}</option>
-										{(domains.data?.domains ?? []).map((domain) => (
+										{availableDomains.map((domain) => (
 											<option key={domain.id} value={domain.id}>
 												{domain.hostname}
 											</option>
@@ -216,13 +225,24 @@ export default function MailboxesPage() {
 									</Select>
 								</div>
 							</div>
+							<label className="flex items-start gap-3 rounded-xl bg-neutral-50 p-4">
+								<Checkbox
+									checked={useAllDomains}
+									onChange={(event) => setUseAllDomains(event.target.checked)}
+									disabled={create.isPending}
+								/>
+								<span>
+									<span className="block text-sm font-medium text-neutral-900">{t("aliases.useAll")}</span>
+									<span className="mt-1 block text-sm text-neutral-500">{t("mailbox.useAllHint")}</span>
+								</span>
+							</label>
 							{create.isError && (
 								<p role="alert" className="text-sm text-red-600">{(create.error as Error).message}</p>
 							)}
 							<Button
 								className="w-full"
 								onClick={() => create.mutate()}
-								disabled={(mailboxType === "personal" && !ownerUserId) || !displayName.trim() || !domainId || !localPart || create.isPending}
+								disabled={(mailboxType === "personal" && !ownerUserId) || !displayName.trim() || !selectedDomain || !localPart || create.isPending}
 							>
 								{create.isPending ? t("accounts.creating") : t("mailboxes.createButton")}
 							</Button>

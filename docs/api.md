@@ -98,12 +98,24 @@ Admin API keys cannot read or send mail. Enable **Allow MCP access** when creati
 | `accounts` | `GET /api/v1/accounts/[id]` | Get a managed account |
 | `accounts` | `PATCH /api/v1/accounts/[id]` | Update an account (`{ name, role, disabled, canManageMailboxes, forwardingEmail?, password? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes` | List managed mailboxes |
-| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId? }`) |
+| `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId?, useAllDomains? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes/[id]` | Get a managed mailbox |
 | `mailboxes` | `PATCH /api/v1/mailboxes/[id]` | Update mailbox settings |
 | `mailboxes` | `DELETE /api/v1/mailboxes/[id]` | Delete a mailbox and its routing rule |
 | `storage` | `GET /api/v1/storage` | Active object storage (R2, Backblaze B2, AWS S3 or local files) |
 | `storage` | `POST /api/v1/storage` | Write, read and delete a test object to verify storage |
+
+### Choose domains when creating a mailbox
+
+**Create mailbox** uses the selected domain by default. Enable **Use all domains**
+to also use the username on other available active domains owned by the same admin.
+Domains with status `error` cannot be selected. The API returns HTTP 409 if you
+request one as the primary domain. Existing mailboxes keep their settings.
+
+For compatibility, `POST /api/v1/mailboxes` and the MCP `manage_mailboxes` create
+action still default to `useAllDomains: true`. Set `useAllDomains` to `false` to
+provision only the selected address. If Cloudflare routing fails, Cmail attempts to
+remove the new mailbox and undo only the routing changes made by this request.
 
 ### Choose aliases when creating an account
 

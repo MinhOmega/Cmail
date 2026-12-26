@@ -2,13 +2,13 @@ import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
-import { domains, mailboxAliases, mailboxes, users } from "@/db/schema";
+import { domains, users } from "@/db/schema";
 import { requireUser } from "@/lib/auth/cookies";
-import { newId } from "@/lib/ids";
 import { getLicenseEntitlements } from "@/lib/licenses/service";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
 import { mailboxSchema } from "@/lib/validators";
-import { ensureMailboxDomainRouting, getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { createMailboxResponse } from "./create";
 import { ensurePersonalMailbox } from "./utils";
 
 export async function GET(request: Request) {
@@ -32,13 +32,13 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
 	const env = getEnv();
 	const user = await requireUser(env, request);
-	const parsed = mailboxSchema.safeParse(await request.json());
+	const parsed = mailboxSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) {
-		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+		return NextResponse.json({ error: "Enter a valid mailbox username and domain" }, { status: 400 });
 	}
 
 	const db = getDb(env);
-	const mailboxType = parsed.data.type ?? "personal";
+	const mailboxType = parsed.data.type;
 	if (mailboxType === "shared") {
 		const entitlements = await getLicenseEntitlements(env);
 		if (user.role !== "admin" || !entitlements.canShareMailboxes) {
@@ -70,46 +70,5 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: "Domain not found" }, { status: 404 });
 	}
 
-	const localPart = parsed.data.localPart.toLowerCase();
-	const [existing] = await db
-		.select()
-		.from(mailboxes)
-		.where(and(eq(mailboxes.domainId, domain.id), eq(mailboxes.localPart, localPart)))
-		.limit(1);
-	if (existing) {
-		return NextResponse.json({ error: "Mailbox already exists" }, { status: 409 });
-	}
-	const [existingAlias] = await db
-		.select({ id: mailboxAliases.id })
-		.from(mailboxAliases)
-		.where(and(eq(mailboxAliases.domainId, domain.id), eq(mailboxAliases.localPart, localPart)))
-		.limit(1);
-	if (existingAlias) {
-		return NextResponse.json({ error: "An alias already uses this address" }, { status: 409 });
-	}
-
-	const id = newId("mbx");
-	await db.insert(mailboxes).values({
-		id,
-		userId: ownerUserId,
-		domainId: parsed.data.domainId,
-		localPart,
-		displayName: parsed.data.displayName,
-		type: mailboxType,
-	});
-	try {
-		await ensureMailboxDomainRouting(env, db, { id, domainId: domain.id, localPart, useAllDomains: true });
-	} catch (err) {
-		await db.delete(mailboxes).where(eq(mailboxes.id, id));
-		const message = err instanceof Error ? err.message : "Failed to create Cloudflare routing rule";
-		return NextResponse.json({ error: message }, { status: 502 });
-	}
-
-	const address = `${localPart}@${domain.hostname}`;
-
-	return NextResponse.json({
-		id,
-		address,
-		type: mailboxType,
-	});
+	return createMailboxResponse(env, db, { ...parsed.data, ownerUserId, domain }, 200);
 }
