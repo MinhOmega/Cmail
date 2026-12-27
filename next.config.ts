@@ -1,5 +1,5 @@
 import type { NextConfig } from "next";
-import { getSecurityHeaders } from "./src/lib/security/headers";
+import { getHeaderRules } from "./src/lib/security/headers";
 
 const nextConfig: NextConfig = {
 	distDir: process.env.CMAIL_RUNTIME === "node" ? ".next-node" : undefined,
@@ -19,12 +19,7 @@ const nextConfig: NextConfig = {
 	// Native and server-only packages used by the self-hosted runtime; never bundle them.
 	serverExternalPackages: ["better-sqlite3", "nodemailer", "smtp-server", "ws"],
 	async headers() {
-		return [
-			{
-				source: "/(.*)",
-				headers: getSecurityHeaders(),
-			},
-		];
+		return getHeaderRules();
 	},
 };
 

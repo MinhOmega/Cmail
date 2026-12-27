@@ -8,6 +8,13 @@ export type AwsConfig = AwsCredentials & {
 	region: string;
 };
 
+/** Account-wide SES limits in the config's region. `max24Hours` is -1 when AWS sets no daily limit. */
+export type SesSendQuota = {
+	max24Hours: number;
+	maxPerSecond: number | null;
+	sentLast24Hours: number;
+};
+
 export type AwsConfigStatus = {
 	configured: boolean;
 	source: "settings" | "environment" | null;

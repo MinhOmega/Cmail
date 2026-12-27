@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { TurnstileField } from "@/components/auth/turnstile";
 import { submitLogin, submitMfaCode } from "./utils";
 
-export function LoginClient({ adding = false }: { adding?: boolean }) {
+export function LoginClient({ adding = false, returnTo = null }: { adding?: boolean; returnTo?: string | null }) {
   const { t } = useLanguage();
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +23,11 @@ export function LoginClient({ adding = false }: { adding?: boolean }) {
   const [code, setCode] = useState("");
 
   function finish(redirect?: string) {
+    if (returnTo) {
+      // A full load, so the consent page is served with its own headers.
+      window.location.assign(returnTo);
+      return;
+    }
     router.replace(redirect ?? "/inbox");
     router.refresh();
   }

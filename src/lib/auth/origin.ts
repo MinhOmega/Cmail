@@ -8,7 +8,7 @@ import { getNodeEnv } from "@/lib/runtime";
  * Host header, with https only when a trusted reverse proxy (TRUST_PROXY) says so, exactly as the
  * realtime upgrade check does (server/runtime/realtime-origin.ts).
  */
-export function expectedRequestOrigin(request: Request): string {
+export function expectedRequestOrigin(request: Pick<Request, "url" | "headers">): string {
 	const env = getNodeEnv();
 	const url = new URL(request.url);
 	if (env?.CMAIL_RUNTIME !== "node") return url.origin;

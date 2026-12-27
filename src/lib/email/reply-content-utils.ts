@@ -80,7 +80,8 @@ export function getLatestEmailContent(content: string | null | undefined): strin
 	return splitRepliedEmailContent(content).latestContent;
 }
 
-const MAX_READABLE_HTML = 250_000;
+/** `htmlToReadableText` ignores whatever follows this many characters. */
+export const MAX_READABLE_HTML = 250_000;
 
 function stripBlocks(html: string, names: string[]): string {
 	const lower = html.toLowerCase();
