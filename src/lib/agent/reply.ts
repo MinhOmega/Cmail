@@ -1,6 +1,7 @@
 import PostalMime from "postal-mime";
 import { getDb } from "@/db";
 import { getEmailAddressList, normalizeEmailAddress } from "@/lib/email/address";
+import { canonicalRecipient } from "@/lib/email/recipient-address";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import type { AgentToolContext } from "./types";
@@ -20,8 +21,8 @@ export async function getReplyRecipients(context: AgentToolContext, source: type
 	if (!recipient.includes("@")) throw new Error("Source has no reply address");
 	const access = await getMailboxAccessLevel(getDb(context.env), context.user, context.mailboxId);
 	if (!access) throw new Error("Mailbox not found");
-	const ownAddresses = new Set(await getMailboxDomainAddresses(getDb(context.env), access.mailbox));
-	if (ownAddresses.has(recipient)) throw new Error("Cannot draft a reply to this mailbox");
-	const cc = replyAll ? [...new Set([...getEmailAddressList(source.toAddr), ...getEmailAddressList(source.ccAddr)])].filter((address) => !ownAddresses.has(address) && address !== recipient).join(", ") : "";
+	const ownAddresses = new Set((await getMailboxDomainAddresses(getDb(context.env), access.mailbox)).map(canonicalRecipient));
+	if (ownAddresses.has(canonicalRecipient(recipient))) throw new Error("Cannot draft a reply to this mailbox");
+	const cc = replyAll ? [...new Set([...getEmailAddressList(source.toAddr), ...getEmailAddressList(source.ccAddr)])].filter((address) => !ownAddresses.has(canonicalRecipient(address)) && address !== recipient).join(", ") : "";
 	return { to: recipient, cc };
 }

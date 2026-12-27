@@ -36,6 +36,13 @@
       "when": 1793465564601,
       "tag": "0004_magical_garia",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1798328838590,
+      "tag": "0005_add_oauth",
+      "breakpoints": true
     }
   ]
 }

@@ -1,12 +1,21 @@
 import { awsJson, awsQuery, AwsError } from "@/lib/aws/client";
 import { xmlBlocks, xmlTag, xmlTags } from "@/lib/aws/xml";
-import type { AwsConfig, SesIdentityStatus } from "@/lib/aws/aws-types";
+import type { AwsConfig, SesIdentityStatus, SesSendQuota } from "@/lib/aws/aws-types";
 
 // --- SES v2 (sending, identities) -------------------------------------------------
 
-export async function getSesAccount(config: AwsConfig): Promise<{ productionAccess: boolean; sendingEnabled: boolean }> {
-	const account = await awsJson<{ ProductionAccessEnabled?: boolean; SendingEnabled?: boolean }>({ config, service: "ses", host: `email.${config.region}.amazonaws.com`, path: "/v2/email/account" });
-	return { productionAccess: !!account.ProductionAccessEnabled, sendingEnabled: account.SendingEnabled !== false };
+export async function getSesAccount(config: AwsConfig): Promise<{ productionAccess: boolean; sendingEnabled: boolean; quota: SesSendQuota | null }> {
+	const account = await awsJson<{
+		ProductionAccessEnabled?: boolean;
+		SendingEnabled?: boolean;
+		SendQuota?: { Max24HourSend?: number; MaxSendRate?: number; SentLast24Hours?: number };
+	}>({ config, service: "ses", host: `email.${config.region}.amazonaws.com`, path: "/v2/email/account" });
+	const { Max24HourSend: max24Hours, MaxSendRate: maxPerSecond, SentLast24Hours: sentLast24Hours } = account.SendQuota ?? {};
+	return {
+		productionAccess: !!account.ProductionAccessEnabled,
+		sendingEnabled: account.SendingEnabled !== false,
+		quota: max24Hours === undefined || sentLast24Hours === undefined ? null : { max24Hours, maxPerSecond: maxPerSecond ?? null, sentLast24Hours },
+	};
 }
 
 type SesIdentity = {

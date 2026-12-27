@@ -26,6 +26,11 @@ export function isMissingColumnError(error: unknown): boolean {
 	return errorChainMatches(error, /no such column|has no column named|column "[^"]+" (of relation "[^"]+" )?does not exist|unknown column/i);
 }
 
+/** Any failure of the database itself rather than of the code around it. */
+export function isDatabaseError(error: unknown): boolean {
+	return errorChainMatches(error, /failed query|d1_error|sqlite/i);
+}
+
 export function isUniqueConstraintError(error: unknown): boolean {
 	return errorChainMatches(error, /UNIQUE constraint failed|duplicate key value violates unique constraint|duplicate entry/i);
 }

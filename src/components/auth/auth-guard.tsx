@@ -7,7 +7,7 @@ import type { AuthGuardProps } from "./auth-guard-types";
 import { LoadingTransition } from "@/components/loading-transition";
 import { saveUserTimeZonePreference } from "@/lib/time/client";
 
-export function AuthGuard({ children, mode = "protected", requireMailbox, requireRole, requirePrimary, allowAuthenticated }: AuthGuardProps) {
+export function AuthGuard({ children, mode = "protected", requireMailbox, requireRole, requirePrimary, allowAuthenticated, returnTo }: AuthGuardProps) {
 	const pathname = usePathname();
 	const router = useRouter();
 	const [authorized, setAuthorized] = useState(mode === "public");
@@ -37,7 +37,15 @@ export function AuthGuard({ children, mode = "protected", requireMailbox, requir
 				const data = response;
 				if (data.user?.id) saveUserTimeZonePreference(data.user.id, data.user.timeZone ?? null);
 				if (mode === "public") {
-					if (!allowAuthenticated) router.replace("/inbox");
+					if (allowAuthenticated) return;
+					if (!returnTo) {
+						router.replace("/inbox");
+						return;
+					}
+					// That page reads the session cookie. A stored bearer token without one must sign in again,
+					// or the two pages would send the visitor back and forth.
+					const cookieSession = await fetch("/api/auth/me", { cache: "no-store" });
+					if (!cancelled && cookieSession.ok) window.location.replace(returnTo);
 					return;
 				}
 
@@ -72,7 +80,7 @@ export function AuthGuard({ children, mode = "protected", requireMailbox, requir
 		return () => {
 			cancelled = true;
 		};
-	}, [mode, pathname, requireMailbox, requireRole, requirePrimary, allowAuthenticated, router]);
+	}, [mode, pathname, requireMailbox, requireRole, requirePrimary, allowAuthenticated, returnTo, router]);
 
 	useEffect(() => {
 		const refreshTimeZone = (event: StorageEvent) => {

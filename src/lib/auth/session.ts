@@ -1,5 +1,6 @@
 import { and, eq, gt, isNull, ne } from "drizzle-orm";
 import { revokeAllDeviceKeys } from "@/lib/auth/device-keys";
+import { revokeAllUserGrants } from "@/lib/oauth/grants";
 import { newId } from "@/lib/ids";
 import { getDb } from "@/db";
 import { loginChallenges, passwordResetTokens, sessions, users } from "@/db/schema";
@@ -69,7 +70,7 @@ export async function deleteSession(env: CloudflareEnv, token: string): Promise<
 
 /**
  * Password changes, resets and MFA enrollment invalidate pending logins, unused
- * reset links and device keys along with all sessions except `keepToken`.
+ * reset links, device keys and connected apps along with all sessions except `keepToken`.
  */
 export async function deleteUserSessions(env: CloudflareEnv, userId: string, keepToken?: string): Promise<void> {
 	const db = getDb(env);
@@ -77,13 +78,12 @@ export async function deleteUserSessions(env: CloudflareEnv, userId: string, kee
 		db.delete(loginChallenges).where(eq(loginChallenges.userId, userId)),
 		db.update(passwordResetTokens).set({ usedAt: new Date() }).where(and(eq(passwordResetTokens.userId, userId), isNull(passwordResetTokens.usedAt))),
 	]);
+	const kept = keepToken ? ne(sessions.tokenHash, await hashSessionToken(keepToken)) : undefined;
+	// Sessions go first: a consent finishing right now re-checks its session after writing its grant, so
+	// whichever comes last removes the grant.
+	await db.delete(sessions).where(and(eq(sessions.userId, userId), kept));
 	await revokeAllDeviceKeys(env, userId);
-	if (keepToken) {
-		const keepHash = await hashSessionToken(keepToken);
-		await db.delete(sessions).where(and(eq(sessions.userId, userId), ne(sessions.tokenHash, keepHash)));
-		return;
-	}
-	await db.delete(sessions).where(eq(sessions.userId, userId));
+	await revokeAllUserGrants(env, userId);
 }
 
 /** The session token a request carries, from the Bearer header or the cookie. */

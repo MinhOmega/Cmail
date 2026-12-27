@@ -3,12 +3,10 @@ import { z } from "zod";
 import { scheduledMessageCondition } from "@/lib/email/scheduled";
 import { getDb } from "@/db";
 import { agentDraftMetadata, domains, mailboxes, messages } from "@/db/schema";
-import { buildSnippet } from "@/lib/email/parse";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
-import { buildReplyReferences, formatMessageIdHeader, parseMessageIdList } from "@/lib/email/threading";
+import { buildReplyReferences, parseMessageIdList } from "@/lib/email/threading";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { buildSearchConditions } from "@/lib/search/conditions";
-import { newId } from "@/lib/ids";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { listMessageAttachments } from "@/lib/email/attachments";
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
@@ -16,6 +14,7 @@ import { updateMessageStatusForUser } from "@/lib/user";
 import type { AgentToolContext, EmailToolName } from "./types";
 import { getReplyRecipients } from "./reply";
 import { formatAgentDraftBody } from "./draft-format";
+import { insertAgentDraft } from "./draft-insert";
 import { editAgentDraft } from "./edit-draft";
 import { requestAgentSend } from "./approvals/utils";
 import { toolEmailSchema } from "./schema-utils";
@@ -100,21 +99,12 @@ async function createDraft(context: AgentToolContext, input: { to: string; cc?: 
 	const sender = await getAuthorizedSenderAddress(context.env, { userId: context.user.id, mailboxId: context.mailboxId, from: `${mailbox.localPart}@${mailbox.hostname}` });
 	const source = input.source;
 	const references = source ? buildReplyReferences(parseMessageIdList(source.references), source.providerMessageId) : [];
-	const draftId = newId("msg");
-	await db.insert(messages).values({
-		id: draftId, userId: context.user.id, mailboxId: context.mailboxId,
-		direction: "outbound", fromAddr: sender.fromAddr, toAddr: input.to, ccAddr: input.cc || null,
-		subject: input.subject, textBody: formattedBody.text, htmlBody: formattedBody.html, snippet: buildSnippet(formattedBody.text, null),
-		status: "draft", read: true, inReplyTo: source?.providerMessageId ?? null,
-		references: references.length ? formatMessageIdHeader(references) : null,
-		threadId: source?.threadId ?? null,
+	const draftId = await insertAgentDraft(context.env, {
+		userId: context.user.id, mailboxId: context.mailboxId, origin: context.origin,
+		fromAddr: sender.fromAddr, to: input.to, cc: input.cc, subject: input.subject,
+		text: formattedBody.text, html: formattedBody.html,
+		inReplyTo: source?.providerMessageId, references, threadId: source?.threadId, sourceMessageId: source?.id,
 	});
-	try {
-		await db.insert(agentDraftMetadata).values({ draftId, mailboxId: context.mailboxId, origin: context.origin, sourceMessageId: source?.id ?? null });
-	} catch (error) {
-		await db.delete(messages).where(eq(messages.id, draftId));
-		throw error;
-	}
 	return { draftId, revision: 1, sourceMessageId: source?.id ?? null, status: "draft_created", composerUrl: `/drafts/${draftId}` };
 }
 

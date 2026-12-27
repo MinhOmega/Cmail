@@ -8,6 +8,12 @@ export function normalizeRecipientLocalPart(localPart: string): string {
 		.toLowerCase();
 }
 
+/** The form in which two addresses reach the same mailbox: without dots, a +tag or letter case. */
+export function canonicalRecipient(address: string): string {
+	const parsed = parseAddress(address);
+	return parsed ? `${normalizeRecipientLocalPart(parsed.local)}@${parsed.domain.toLowerCase()}` : address.toLowerCase();
+}
+
 export function parseRecipientAddress(address: string): ParsedRecipientAddress | null {
 	const parsed = parseAddress(address);
 	if (!parsed) return null;

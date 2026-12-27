@@ -255,8 +255,11 @@ export const jmapChangeFloor = sqliteTable("jmap_change_floor", {
 
 export const apiKeys = sqliteTable("api_keys", {
 	id: text("id").primaryKey(),
-	/** `device` keys come from a mobile sign-in (`/api/auth/device`) and are listed under Devices. */
-	kind: text("kind", { enum: ["legacy", "mcp", "device"] }).notNull().default("legacy"),
+	/**
+	 * `device` keys come from a mobile sign-in (`/api/auth/device`) and are listed under Devices.
+	 * `oauth` rows are grants to a connected app: they hold its scopes and mailboxes but no usable secret (`src/lib/oauth`).
+	 */
+	kind: text("kind", { enum: ["legacy", "mcp", "device", "oauth"] }).notNull().default("legacy"),
 	userId: text("user_id")
 		.notNull()
 		.references(() => users.id, { onDelete: "cascade" }),
@@ -1059,6 +1062,41 @@ export const mcpKeyMailboxes = sqliteTable("mcp_key_mailboxes", {
 	index("mcp_key_mailboxes_mailbox_idx").on(t.mailboxId),
 ]);
 
+/** Apps that may ask a user for access: registered here (`dcr`) or described by a document at their client_id URL (`cimd`). */
+export const oauthClients = sqliteTable("oauth_clients", {
+	clientId: text("client_id").primaryKey(),
+	name: text("name").notNull(),
+	/** JSON array of the exact redirect URIs the client declared. */
+	redirectUris: text("redirect_uris").notNull(),
+	tokenEndpointAuthMethod: text("token_endpoint_auth_method", { enum: ["none", "client_secret_post", "client_secret_basic"] }).notNull().default("none"),
+	clientSecretHash: text("client_secret_hash"),
+	source: text("source", { enum: ["dcr", "cimd"] }).notNull(),
+	/** When a `cimd` client's document was last read successfully. */
+	metadataFetchedAt: timestamp("metadata_fetched_at"),
+	createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+	lastUsedAt: timestamp("last_used_at"),
+});
+
+/** Codes and tokens of a grant, stored only as SHA-256 hashes. Used rows stay until they expire so a replay is recognised. */
+export const oauthTokens = sqliteTable("oauth_tokens", {
+	id: text("id").primaryKey(),
+	grantId: text("grant_id").notNull().references(() => apiKeys.id, { onDelete: "cascade" }),
+	clientId: text("client_id").notNull().references(() => oauthClients.clientId, { onDelete: "cascade" }),
+	type: text("type", { enum: ["code", "access", "refresh"] }).notNull(),
+	tokenHash: text("token_hash").notNull().unique(),
+	codeChallenge: text("code_challenge"),
+	redirectUri: text("redirect_uri"),
+	resource: text("resource").notNull(),
+	scopes: text("scopes").notNull(),
+	expiresAt: timestamp("expires_at").notNull(),
+	usedAt: timestamp("used_at"),
+	createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+}, (t) => [
+	index("oauth_tokens_grant_idx").on(t.grantId),
+	index("oauth_tokens_client_idx").on(t.clientId),
+	index("oauth_tokens_expires_idx").on(t.expiresAt),
+]);
+
 export const driveItems = sqliteTable("drive_items", {
 	id: text("id").primaryKey(),
 	ownerId: text("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -1164,5 +1202,7 @@ export const schema = {
 	agentDraftMetadata,
 	agentSendApprovals,
 	mcpKeyMailboxes,
+	oauthClients,
+	oauthTokens,
 	importJobs,
 };

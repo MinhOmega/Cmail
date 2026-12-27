@@ -21,7 +21,8 @@ export async function authenticateApiKeyValue(env: CloudflareEnv, key: string): 
 	const candidates = await db.select().from(apiKeys).where(eq(apiKeys.prefix, prefix));
 
 	for (const candidate of candidates) {
-		if (!verifyApiKey(trimmed, candidate.keyHash)) continue;
+		// An `oauth` row is a grant, not a key; only `/mcp` accepts its access tokens.
+		if (candidate.kind === "oauth" || !verifyApiKey(trimmed, candidate.keyHash)) continue;
 		const [user] = await db.select().from(users).where(eq(users.id, candidate.userId)).limit(1);
 		if (!user || user.disabled || user.deletedAt) continue;
 

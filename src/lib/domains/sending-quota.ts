@@ -41,10 +41,10 @@ async function readCloudflareEmailRouting(env: CloudflareEnv, hostname: string):
 }
 
 /**
- * Sending quota for the admin overview. Cloudflare does not expose a
- * remaining-quota endpoint for email sending, so the "used" side comes from this
- * installation's outbound_jobs and the "provider" side is read live from the
- * Cloudflare API (Email Routing state for every domain that sends through it).
+ * Sending activity for the admin overview: counts come from this installation's
+ * outbound_jobs, and the Email Routing state of every domain that sends through
+ * Cloudflare is read live from its API. The providers' own daily quotas are read
+ * by the `check_quota` MCP tool (`src/lib/mcp/mail/quota.ts`).
  */
 export async function getSendingQuota(env: CloudflareEnv): Promise<SendingQuotaReport> {
 	const db = getDb(env);

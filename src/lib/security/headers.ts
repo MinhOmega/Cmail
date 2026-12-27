@@ -33,3 +33,28 @@ export function getSecurityHeaders() {
 		},
 	];
 }
+
+/**
+ * The consent page hands out access to a mailbox, so no page may frame it, not even our own.
+ * Assistants open it (and the login in front of it) in a popup and wait for that window to return to
+ * them. A `same-origin` opener policy would cut the link for good, so both pages leave it open.
+ */
+export function getConsentPageHeaders() {
+	return [
+		{ key: "Content-Security-Policy", value: csp.replace("frame-ancestors 'self'", "frame-ancestors 'none'") },
+		{ key: "X-Frame-Options", value: "DENY" },
+		...POPUP_HEADERS,
+	];
+}
+
+const POPUP_HEADERS = [{ key: "Cross-Origin-Opener-Policy", value: "unsafe-none" }];
+
+/** The header rules of next.config.ts. For a header set twice the later rule wins. */
+export function getHeaderRules() {
+	return [
+		{ source: "/(.*)", headers: getSecurityHeaders() },
+		{ source: "/oauth/authorize", headers: getConsentPageHeaders() },
+		// Only a sign-in on its way to the consent page; the value is matched whole.
+		{ source: "/login", has: [{ type: "query" as const, key: "next", value: "/oauth/authorize(?:\\?.*)?" }], headers: POPUP_HEADERS },
+	];
+}

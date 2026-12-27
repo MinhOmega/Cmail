@@ -1,6 +1,7 @@
 import { and, eq, lt } from "drizzle-orm";
 import { getDb } from "@/db";
 import { agentConversations, agentSendApprovals } from "@/db/schema";
+import { pruneOAuth } from "@/lib/oauth/grants";
 import { recoverAgentDraftJobs } from "./jobs/utils";
 
 export async function runAgentMaintenance(env: CloudflareEnv) {
@@ -10,4 +11,5 @@ export async function runAgentMaintenance(env: CloudflareEnv) {
 	await db.update(agentSendApprovals).set({ status: "unknown" }).where(and(eq(agentSendApprovals.status, "claimed"), lt(agentSendApprovals.claimedAt, new Date(Date.now() - 3 * 60_000))));
 	await db.delete(agentConversations).where(lt(agentConversations.updatedAt, new Date(Date.now() - 30 * 24 * 60 * 60_000)));
 	await recoverAgentDraftJobs(env);
+	await pruneOAuth(env, now);
 }

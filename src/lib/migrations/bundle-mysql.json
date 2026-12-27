@@ -262,6 +262,18 @@
         "ALTER TABLE `app_settings` ADD `accent_color` longtext;",
         "ALTER TABLE `messages` ADD `verification_code` longtext;"
       ]
+    },
+    {
+      "name": "0005_add_oauth.sql",
+      "statements": [
+        "CREATE TABLE `oauth_clients` (\n\t`client_id` varchar(191) NOT NULL,\n\t`name` longtext NOT NULL,\n\t`redirect_uris` longtext NOT NULL,\n\t`token_endpoint_auth_method` varchar(64) NOT NULL DEFAULT 'none',\n\t`client_secret_hash` longtext,\n\t`source` varchar(64) NOT NULL,\n\t`metadata_fetched_at` bigint,\n\t`created_at` bigint NOT NULL,\n\t`last_used_at` bigint,\n\tCONSTRAINT `oauth_clients_client_id` PRIMARY KEY(`client_id`)\n);",
+        "CREATE TABLE `oauth_tokens` (\n\t`id` varchar(191) NOT NULL,\n\t`grant_id` varchar(191) NOT NULL,\n\t`client_id` varchar(191) NOT NULL,\n\t`type` varchar(64) NOT NULL,\n\t`token_hash` varchar(191) NOT NULL,\n\t`code_challenge` longtext,\n\t`redirect_uri` longtext,\n\t`resource` longtext NOT NULL,\n\t`scopes` longtext NOT NULL,\n\t`expires_at` bigint NOT NULL,\n\t`used_at` bigint,\n\t`created_at` bigint NOT NULL,\n\tCONSTRAINT `oauth_tokens_id` PRIMARY KEY(`id`),\n\tCONSTRAINT `oauth_tokens_token_hash_unique` UNIQUE(`token_hash`)\n);",
+        "ALTER TABLE `oauth_tokens` ADD CONSTRAINT `oauth_tokens_grant_id_api_keys_id_fk` FOREIGN KEY (`grant_id`) REFERENCES `api_keys`(`id`) ON DELETE cascade ON UPDATE no action;",
+        "ALTER TABLE `oauth_tokens` ADD CONSTRAINT `oauth_tokens_client_id_oauth_clients_client_id_fk` FOREIGN KEY (`client_id`) REFERENCES `oauth_clients`(`client_id`) ON DELETE cascade ON UPDATE no action;",
+        "CREATE INDEX `oauth_tokens_grant_idx` ON `oauth_tokens` (`grant_id`);",
+        "CREATE INDEX `oauth_tokens_client_idx` ON `oauth_tokens` (`client_id`);",
+        "CREATE INDEX `oauth_tokens_expires_idx` ON `oauth_tokens` (`expires_at`);"
+      ]
     }
   ]
 }
