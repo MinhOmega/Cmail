@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/auth/cookies";
 import { getLicenseEntitlements } from "@/lib/licenses/service";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
 import { mailboxSchema } from "@/lib/validators";
-import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { getMailboxDomainAddressesById } from "@/lib/mailboxes/domain-addresses";
 import { createMailboxResponse } from "./create";
 import { ensurePersonalMailbox } from "./utils";
 
@@ -16,15 +16,18 @@ export async function GET(request: Request) {
 	const user = await requireUser(env, request);
 	const db = getDb(env);
 	const rows = await ensurePersonalMailbox(env, db, user);
-	const entitlements = await getLicenseEntitlements(env);
+	const [entitlements, addresses] = await Promise.all([
+		getLicenseEntitlements(env),
+		getMailboxDomainAddressesById(db, rows),
+	]);
 	return NextResponse.json({
-		mailboxes: await Promise.all(rows.map(async (mailbox) => ({
+		mailboxes: rows.map((mailbox) => ({
 			...mailbox,
 			...(mailbox.userId === user.id && tracksAccountIdentity(mailbox, user.email)
 				? { displayName: user.name, hasAvatar: !!user.avatarKey }
 				: {}),
-			senderAddresses: await getMailboxDomainAddresses(db, mailbox),
-		}))),
+			senderAddresses: addresses.get(mailbox.id) ?? [],
+		})),
 		canCreateShared: user.role === "admin" && entitlements.canShareMailboxes,
 	});
 }

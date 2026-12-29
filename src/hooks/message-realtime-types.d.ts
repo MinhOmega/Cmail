@@ -1,15 +1,10 @@
-export interface NewMessageEvent {
-	from: string;
-	fromName: string | null;
-	mailboxId: string;
-	messageId: string;
-	subject: string | null;
-	type: "new_message";
-}
+import type { NewMessageNotification } from "@/lib/realtime/types";
+
+export type NewMessageEvent = NewMessageNotification;
 
 export interface MessageRealtimeState {
 	dismissNotification: () => void;
-	notification: NewMessageEvent | null;
+	notification: NewMessageNotification | null;
 }
 
 export type RealtimeChannelMessage =

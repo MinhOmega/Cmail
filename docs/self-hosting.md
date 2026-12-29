@@ -23,8 +23,17 @@ forward WebSocket upgrades for `/api/realtime`.
 
 ### PWA and push notifications
 
-Cmail can be installed as a PWA and can deliver new-mail notifications
-after the browser is closed. Generate one VAPID key pair for the installation:
+Open **Settings → Inbox → Appearance** and choose **Install Cmail** when
+your browser offers installation. On iPhone or iPad, open Cmail in Safari
+and tap **Share → Add to Home Screen**. Launch the app from the Home Screen
+before enabling notifications.
+
+The app opens your inbox. If a page cannot load while offline, reconnect and
+choose **Try again** to return to the same page. The service worker does not
+save mailbox pages, message content or API responses for offline use.
+
+To deliver new-mail notifications while the app is closed, generate one
+VAPID key pair per deployment.
 
 ```bash
 npm run push:keys

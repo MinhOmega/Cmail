@@ -50,10 +50,15 @@ import { useMessageContentScroll } from "./use-message-content-scroll";
 import { useSendViewStatus } from "@/components/messages/use-send-view-status";
 
 export default function MessageDetailPage() {
+  const { messageId } = useParams<{ messageId: string }>();
+  // A notification can switch inboxes while another email or attachment is open.
+  // Reset the entire reader before rendering any part of the next message.
+  return <MessageReader key={messageId} messageId={messageId} />;
+}
+
+function MessageReader({ messageId }: { messageId: string }) {
   const { t } = useLanguage();
-  const params = useParams<{ messageId: string }>();
-  const { selectedMailbox, mailboxes } = useSelectedMailbox();
-  const messageId = params.messageId;
+  const { selectedMailbox, mailboxes, setSelectedMailbox, refreshMailboxes, isLoading: loadingMailboxes } = useSelectedMailbox();
   useSendViewStatus(messageId);
   const [data, setData] = useState<MessageDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -74,6 +79,16 @@ export default function MessageDetailPage() {
   const isAnyPanelVisible = messageListVisible || assistantVisible;
   const { scrollRef, scrolled, handleScroll } = useMessageContentScroll(messageId, loading);
 
+  // A notification can open an inbox other than the last selected one. Trust only
+  // the loaded message's mailbox and the signed-in user's accessible options.
+  const resolvedMailbox = mailboxes.find((mailbox) => mailbox.id === data?.message?.mailboxId);
+  useEffect(() => {
+    if (loadingMailboxes || !data?.message?.mailboxId || data.message.id !== messageId) return;
+    if (new URLSearchParams(window.location.search).get("mailboxId") !== data.message.mailboxId) return;
+    if (resolvedMailbox) setSelectedMailbox(resolvedMailbox);
+    else refreshMailboxes(); // A new share can arrive while the dashboard is already open.
+  }, [data?.message?.id, data?.message?.mailboxId, loadingMailboxes, messageId, refreshMailboxes, resolvedMailbox, setSelectedMailbox]);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -93,11 +108,11 @@ export default function MessageDetailPage() {
         return;
       }
       setLoading(true);
-      const nextData = await fetchMessageDetail(messageId).catch(() => fetchMessageDetail(messageId)).catch(() => ({ error: t("message.notFound") }));
+      const nextData = await fetchMessageDetail(messageId).catch(() => fetchMessageDetail(messageId)).catch(() => null);
       if (!cancelled) {
         setData(nextData);
         setLoading(false);
-        if ("message" in nextData && nextData.message && !nextData.message.read) void markMessageRead(nextData.message.id);
+        if (nextData?.message && !nextData.message.read) void markMessageRead(nextData.message.id);
       }
     }
 
@@ -105,11 +120,6 @@ export default function MessageDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [messageId]);
-
-  useEffect(() => {
-    setThreadExpanded(false);
-    setDetailsOpen(false);
   }, [messageId]);
 
   // A bulk read/unread action can include the message that is already open.
@@ -147,8 +157,7 @@ export default function MessageDetailPage() {
     htmlBody: body?.htmlBody ?? null,
     attachments,
   };
-  const messageMailbox =
-    mailboxes.find((mailbox) => mailbox.id === message.mailboxId) ?? selectedMailbox;
+  const messageMailbox = resolvedMailbox ?? selectedMailbox;
   const currentAccountName =
     messageMailbox?.displayName ?? messageMailbox?.localPart;
   const { fromName, fromAddress } = getMessageHeaderParties(

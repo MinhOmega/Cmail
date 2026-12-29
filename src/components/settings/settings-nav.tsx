@@ -35,8 +35,9 @@ export function SettingsNav() {
 									<Link
 										key={item.href}
 										href={item.href}
+										aria-current={active ? "page" : undefined}
 										className={cn(
-											"block rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
+											"block rounded-full px-4 py-1.5 text-sm font-medium [overflow-wrap:anywhere] transition-colors",
 											active
 												? "bg-blue-100 text-blue-900"
 												: "text-neutral-600 hover:bg-white/70 hover:text-neutral-900",

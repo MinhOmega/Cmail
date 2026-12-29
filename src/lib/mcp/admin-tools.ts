@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistry } from "./tool-registry";
 import { z } from "zod";
 import { GET as listDomains, POST as createDomain } from "@/app/api/v1/domains/route";
 import { GET as getDomain, DELETE as deleteDomain } from "@/app/api/v1/domains/[id]/route";
@@ -34,7 +34,7 @@ function adminRequest(baseUrl: string, path: string, authorization: string, meth
 	});
 }
 
-export function registerAdminMcpTools(server: McpServer, principal: McpPrincipal, baseUrl: string, authorization: string) {
+export function registerAdminMcpTools(server: ToolRegistry, principal: McpPrincipal, baseUrl: string, authorization: string) {
 	if (principal.scopes.includes("domains")) server.registerTool("manage_domains", {
 		description: "List, inspect, create, or delete domains and inspect or set up DNS records. Actions: list, get, create, delete, dns, setup_dns. Pass id for a domain action and data for create or setup_dns.",
 		inputSchema: adminInput,

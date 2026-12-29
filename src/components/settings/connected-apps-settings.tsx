@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Bot, Trash2 } from "@/components/icons";
+import { ArrowRight, Bot, Trash2 } from "@/components/icons";
 import { useLanguage } from "@/components/language-provider";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { SectionRowSkeleton } from "@/components/page-skeletons";
@@ -41,7 +42,13 @@ export function ConnectedAppsSettings() {
 	const addresses = (ids: string[]) => ids.map((id) => { const mailbox = mailboxes.find((item) => item.id === id); return mailbox ? `${mailbox.localPart}@${mailbox.hostname}` : id; }).join(", ") || t("common.none");
 
 	return <section className="space-y-3">
-		<h2 className="text-xl font-medium">{t("connectedApps.title")}</h2>
+		<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+			<h2 className="text-xl font-medium">{t("connectedApps.title")}</h2>
+			<Link href="/settings/mcp" className="inline-flex items-center gap-2 rounded-lg py-1.5 text-sm font-medium text-blue-700 hover:underline">
+				{t("mcp.connections")}
+				<ArrowRight aria-hidden="true" className="size-4 shrink-0 rtl:rotate-180" />
+			</Link>
+		</div>
 		<p className="text-sm text-neutral-500">{t("connectedApps.description")}</p>
 		{error && <p role="alert" className="text-sm text-red-600">{t(error)}</p>}
 		{!apps && !error && <SectionRowSkeleton />}

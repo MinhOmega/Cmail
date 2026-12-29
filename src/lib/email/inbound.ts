@@ -24,7 +24,7 @@ import type { ProviderVerdicts } from "@/lib/spam/types";
 import { getReputationKeys } from "@/lib/spam/analyzers/reputation";
 import { recordReputationObservation } from "@/lib/spam/repository";
 import {
-	getMailboxNotificationUserIds,
+	getMailboxNotificationTarget,
 	notifyUsersOfNewMessage,
 } from "@/lib/realtime/utils";
 import { scheduleAutoDraft } from "@/lib/agent/jobs/utils";
@@ -252,15 +252,14 @@ export async function processInboundMessage(
 	if (status === "spam" || status === "trash") {
 		console.info(`No notification for ${messageId}: filed as ${status}`);
 	} else {
-		const notificationUserIds = await getMailboxNotificationUserIds(
-			env,
-			decision.mailbox.mailboxId,
-			decision.mailbox.userId,
-		);
-		await notifyUsersOfNewMessage(env, notificationUserIds, {
+		const target = await getMailboxNotificationTarget(env, decision.mailbox.mailboxId);
+		if (target) await notifyUsersOfNewMessage(env, target.userIds, {
 			type: "new_message",
 			messageId,
 			mailboxId: decision.mailbox.mailboxId,
+			mailboxAddress: target.mailboxAddress,
+			mailboxName: target.mailboxName,
+			deliveredAddress,
 			from: fromAddr,
 			fromName: contact?.displayName ?? null,
 			subject: parsed.subject,

@@ -1,5 +1,6 @@
 import { getServerTranslator } from "@/lib/i18n/server";
 import { AppearanceSettings } from "@/components/settings/appearance-settings";
+import { PwaInstallSettings } from "@/components/pwa-install";
 import { InboxThreadingSettings } from "@/components/settings/inbox-threading-settings";
 import { RemoteContentSettings } from "@/components/settings/remote-content-settings";
 import { RecipientAddressSettings } from "@/components/settings/recipient-address-settings";
@@ -29,6 +30,7 @@ export default async function SettingsInboxPage() {
 							<p className="mt-1 text-sm text-neutral-500">{t("settingsPage.inbox.appearanceDescription")}</p>
 						</div>
 						<AppearanceSettings />
+						<PwaInstallSettings />
 					</div>
 					<div className="py-6 first:pt-0 last:pb-0">
 						<div className="mb-4">

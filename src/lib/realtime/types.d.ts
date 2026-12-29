@@ -2,6 +2,10 @@ export interface NewMessageNotification {
 	from: string;
 	fromName: string | null;
 	mailboxId: string;
+	/** The actual destination inbox and envelope recipient can differ for aliases and catch-alls. */
+	mailboxAddress?: string;
+	mailboxName?: string | null;
+	deliveredAddress?: string;
 	messageId: string;
 	subject: string | null;
 	type: "new_message";

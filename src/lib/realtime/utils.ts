@@ -1,7 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { domains, mailboxAccess, mailboxes } from "@/db/schema";
 import { isTeamMailboxSharingEnabled } from "@/lib/mailboxes/access-utils";
+import { hasMailboxPermission } from "@/lib/mailboxes/access";
 import type { NewMessageNotification, AgentDraftNotification } from "./types";
 import { sendPushNotifications } from "@/lib/push/server";
 import { sendNativePush } from "@/lib/push/native";
@@ -21,33 +22,37 @@ export function getSessionTokenFromRequest(request: Request): string | undefined
 	return undefined;
 }
 
-export async function getMailboxNotificationUserIds(
-	env: CloudflareEnv,
-	mailboxId: string,
-	ownerUserId: string,
-): Promise<string[]> {
+export async function getMailboxNotificationTarget(env: CloudflareEnv, mailboxId: string) {
 	const db = getDb(env);
-	const mailboxRows = await db
-		.select({ domainOwnerUserId: domains.userId, type: mailboxes.type })
+	// Domain management does not grant permission to read other users' mail.
+	// Resolve the canonical address here too, since routing may have matched an alias on another domain.
+	const [mailbox] = await db
+		.select({
+			ownerUserId: mailboxes.userId,
+			type: mailboxes.type,
+			name: mailboxes.displayName,
+			localPart: mailboxes.localPart,
+			hostname: domains.hostname,
+		})
 		.from(mailboxes)
 		.innerJoin(domains, eq(mailboxes.domainId, domains.id))
-		.where(eq(mailboxes.id, mailboxId))
+		.where(and(eq(mailboxes.id, mailboxId), eq(mailboxes.disabled, false)))
 		.limit(1);
-	const sharedUserIds = mailboxRows[0]?.type === "shared" && await isTeamMailboxSharingEnabled(db)
+	if (!mailbox) return null;
+	const sharedUserIds = mailbox.type === "shared" && await isTeamMailboxSharingEnabled(db)
 		? (await db
-			.select({ userId: mailboxAccess.userId })
+			.select({ userId: mailboxAccess.userId, permission: mailboxAccess.permission })
 			.from(mailboxAccess)
 			.where(eq(mailboxAccess.mailboxId, mailboxId)))
+			.filter((access) => hasMailboxPermission(access.permission, "read_only"))
 			.map((access) => access.userId)
 		: [];
 
-	return [
-		...new Set([
-			ownerUserId,
-			mailboxRows[0]?.domainOwnerUserId,
-			...sharedUserIds,
-		].filter((userId): userId is string => !!userId)),
-	];
+	return {
+		userIds: [...new Set([mailbox.ownerUserId, ...sharedUserIds])],
+		mailboxAddress: `${mailbox.localPart}@${mailbox.hostname}`,
+		mailboxName: mailbox.name,
+	};
 }
 
 export async function notifyUsersOfNewMessage(

@@ -23,6 +23,7 @@ export type AccountAvatarProps = {
 
 export type MailboxAccountRowProps = {
 	mailbox: MailboxOption;
+	selected: boolean;
 	unread: number;
 	avatarUrl?: string;
 	onSelect: () => void;

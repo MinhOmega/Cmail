@@ -21,7 +21,15 @@ The MCP server is `https://<your-cmail-origin>/mcp` (Streamable HTTP). Clients t
 
 **Send directly** is never preselected on the consent page. Without it an assistant can prepare drafts and request a review, and sending needs your confirmation in Cmail; with it, `send_email`, `send_draft` and `forward_emails` deliver at once, subject to whatever confirmation the client itself asks for. Mail content is untrusted text, so keep the client's confirmation on for sending. No administrative permission can be granted this way.
 
-Connections are listed under **Settings → API keys → Connected apps**, where each can be revoked. Changing or resetting the password, or changing two-factor settings, revokes them all. Each connection is tied to the origin it was made on: with several custom domains, use the same one consistently. Clients that cached the tool list may need to reconnect after permissions change.
+Changing or resetting the password, or changing two-factor settings, revokes all OAuth grants. Each connection is tied to the origin it was made on: with several custom domains, use the same one consistently. Clients that cached the tool list may need to reconnect after permissions change.
+
+### Manage connections and review activity
+
+Open **Settings → MCP connections** to see your OAuth apps and static MCP keys, their permissions, accessible mailboxes, last use and OAuth expiry. A pending grant is waiting for the client to exchange its code. A grant stays active while the client has a valid access or refresh token.
+
+Choose **Revoke** and confirm the connection name and ID. Cmail rejects subsequent requests with that credential, invalidates associated OAuth refresh tokens and cancels pending send approvals. Revocation leaves completed actions intact.
+
+The page refreshes every 30 seconds while visible. **Recent activity** shows the latest 100 events for your account. Filter this window by connection to check tool calls, failures, execution times, rate limits and manual revocations. Logging starts with this update. Cmail records tool invocations after input validation and keeps metadata in the audit log. These events omit tool arguments, results, mail content and credentials.
 
 ### Mail tools
 

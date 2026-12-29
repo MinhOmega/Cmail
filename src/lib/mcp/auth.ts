@@ -32,7 +32,7 @@ async function authenticateAccessToken(env: CloudflareEnv, request: Request, tok
 	if (!scopes.length) return null;
 	const mailboxIds = await readableMailboxIds(db, live.user, live.grant.id);
 	await touchKey(db, live.grant.id);
-	return { source: "oauth", keyId: live.grant.id, user: live.user, scopes, mailboxIds };
+	return { source: "oauth", keyId: live.grant.id, connectionName: live.grant.name, user: live.user, scopes, mailboxIds };
 }
 
 async function authenticateKey(env: CloudflareEnv, key: string): Promise<McpPrincipal | null> {
@@ -49,7 +49,7 @@ async function authenticateKey(env: CloudflareEnv, key: string): Promise<McpPrin
 		if (isAdminKey && user.role !== "admin") return null;
 		const mailboxIds = isMailKey ? await readableMailboxIds(db, user, candidate.id) : [];
 		await touchKey(db, candidate.id);
-		return { source: "key", keyId: candidate.id, user, scopes: allScopes, mailboxIds };
+		return { source: "key", keyId: candidate.id, connectionName: candidate.name, user, scopes: allScopes, mailboxIds };
 	}
 	return null;
 }

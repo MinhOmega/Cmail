@@ -9,6 +9,7 @@ import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { generateApiKey, parseScopes, scopesToJson } from "@/lib/api-keys";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import { newId } from "@/lib/ids";
+import { revokeMcpConnection } from "@/lib/mcp/connections";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 
 const adminScopes = new Set<string>(ADMIN_API_KEY_SCOPES);
@@ -69,8 +70,12 @@ export async function DELETE(request: Request) {
 	const id = new URL(request.url).searchParams.get("id");
 	if (!id) return NextResponse.json({ error: "Key required" }, { status: 400 });
 	const db = getDb(access.env);
-	const [key] = await db.select({ id: apiKeys.id, scopes: apiKeys.scopes }).from(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.userId, access.user!.id))).limit(1);
+	const [key] = await db.select({ id: apiKeys.id, kind: apiKeys.kind, scopes: apiKeys.scopes }).from(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.userId, access.user!.id))).limit(1);
 	if (!key || !parseScopes(key.scopes).some((scope) => adminScopes.has(scope))) return NextResponse.json({ error: "Key not found" }, { status: 404 });
+	if (key.kind === "mcp") {
+		if (!await revokeMcpConnection(access.env, access.user!, id, key.kind)) return NextResponse.json({ error: "Key not found" }, { status: 404 });
+		return NextResponse.json({ ok: true });
+	}
 	await db.update(agentSendApprovals).set({ status: "cancelled" }).where(and(eq(agentSendApprovals.requestKeyId, id), eq(agentSendApprovals.status, "pending")));
 	await db.delete(apiKeys).where(eq(apiKeys.id, id));
 	return NextResponse.json({ ok: true });

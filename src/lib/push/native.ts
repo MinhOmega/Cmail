@@ -78,7 +78,10 @@ export async function buildApnsPayload(device: { publicKey: string | null; previ
 		return { aps: { alert: { title: "Cmail", body: "New message" }, "mutable-content": 1, "content-available": 1, sound: "default", "thread-id": message.mailboxId }, mf: base };
 	}
 	const preview = new TextEncoder().encode(
-		JSON.stringify({ from: message.from, fromName: message.fromName, subject: message.subject, messageId: message.messageId }),
+		JSON.stringify({
+			from: message.from, fromName: message.fromName, subject: message.subject, messageId: message.messageId,
+			mailboxAddress: message.mailboxAddress, mailboxName: message.mailboxName, deliveredAddress: message.deliveredAddress,
+		}),
 	);
 	return {
 		// Shown only if the extension cannot decrypt in time.

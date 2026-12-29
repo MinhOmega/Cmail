@@ -17,6 +17,7 @@ await build({
 			export { createSession } from "./src/lib/auth/session.ts";
 			export { getMailboxAccessLevel, listAccessibleMailboxIds } from "./src/lib/mailboxes/access.ts";
 			export { getAuthorizedSenderAddress } from "./src/lib/email/sender.ts";
+			export { GET as listInboxes } from "./src/app/api/mailboxes/route.ts";
 			export * as detail from "./src/app/api/mailboxes/[id]/route.ts";
 			export * as aliases from "./src/app/api/mailboxes/[id]/aliases/route.ts";
 			export * as avatar from "./src/app/api/mailboxes/[id]/avatar/route.ts";
@@ -36,7 +37,7 @@ await build({
 	logLevel: "silent",
 });
 const { SqliteDatabase, applyMigrations, getDb, createSession, getMailboxAccessLevel, listAccessibleMailboxIds,
-	getAuthorizedSenderAddress, detail, aliases, avatar, accountMailboxes } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+	getAuthorizedSenderAddress, listInboxes, detail, aliases, avatar, accountMailboxes } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
 const context = id => ({ params: Promise.resolve({ id }) });
 
 async function fixture(t, multiuser = true) {
@@ -281,4 +282,41 @@ test("configuration access does not grant message access, sending rights or shar
 	assert.equal(mailbox.permission, null);
 	assert.equal(mailbox.displayName, "Managed Team");
 	assert.equal(await getMailboxAccessLevel(f.db, { id: "primary", role: "admin" }, "m-other-shared"), null);
+});
+
+test("the switcher lists aliases of accessible inboxes only and respects domain ownership and conflicts", async t => {
+	const f = await fixture(t);
+	f.sql.exec(`
+		UPDATE mailboxes SET use_all_domains=1 WHERE id IN ('m-owner', 'm-shared');
+		INSERT INTO domains (id, user_id, hostname, zone_id, status, created_at) VALUES
+			('three', 'primary', 'three.test', 'zone-three', 'active', 1),
+			('pending', 'primary', 'pending.test', 'zone-pending', 'pending', 1);
+		INSERT INTO mailbox_aliases (id, mailbox_id, domain_id, local_part, created_at) VALUES
+			('a1', 'm-owner', 'one', 'hello', 1),
+			('a2', 'm-sam', 'three', 'su.pport+personal', 1),
+			('a3', 'm-sam', 'one', 'private', 1),
+			('a4', 'm-shared', 'one', 'help', 1);
+	`);
+	const list = async (actor) => (await (await listInboxes(f.request(actor, "/api/mailboxes"))).json()).mailboxes;
+	const rows = await list("primary");
+	assert.deepEqual(rows.map(row => row.id).sort(), ["m-owner", "m-shared"]);
+	assert.deepEqual(rows.find(row => row.id === "m-owner").senderAddresses, ["owner@one.test", "owner@three.test", "hello@one.test"]);
+	assert.deepEqual(rows.find(row => row.id === "m-shared").senderAddresses, ["support@one.test", "help@one.test"]);
+	assert.deepEqual((await list("sam")).map(row => row.id).sort(), ["m-sales", "m-sam"]);
+	f.sql.exec("INSERT INTO mailbox_access (id, mailbox_id, user_id, permission, created_by_user_id, created_at) VALUES ('grant', 'm-shared', 'sam', 'read_only', 'primary', 1)");
+	const shared = (await list("sam")).find(row => row.id === "m-shared");
+	assert.equal(shared.permission, "read_only");
+	assert.deepEqual(shared.senderAddresses, ["support@one.test", "help@one.test"]);
+	assert.equal(f.calls.length, 0, "listing existing mailboxes should not depend on a live routing API call");
+});
+
+test("large inbox lists batch address queries within D1 limits", async t => {
+	const f = await fixture(t);
+	const insert = f.sql.prepare("INSERT INTO mailboxes (id, user_id, domain_id, local_part, created_at) VALUES (?, 'primary', 'one', ?, 1)");
+	for (let i = 0; i < 125; i++) insert.run(`extra-${i}`, `extra${i}`);
+	const prepare = t.mock.method(f.env.DB, "prepare");
+	const result = await listInboxes(f.request("primary", "/api/mailboxes"));
+	assert.equal((await result.json()).mailboxes.length, 127);
+	assert.ok(prepare.mock.callCount() < 20, "do not run individual address queries per mailbox");
+	for (const call of prepare.mock.calls) assert.ok((call.arguments[0].match(/\?/g) ?? []).length <= 100);
 });

@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistry } from "@/lib/mcp/tool-registry";
 import { MailToolContentResult, MailToolError } from "./define";
 import type { MailToolContent, MailToolContext, MailToolDefinition } from "./types";
 
@@ -16,7 +16,7 @@ export function toolErrorMessage(error: unknown): string {
 	return error.message;
 }
 
-export function registerMailTools(server: McpServer, context: MailToolContext, tools: MailToolDefinition[]): void {
+export function registerMailTools(server: ToolRegistry, context: MailToolContext, tools: MailToolDefinition[]): void {
 	const { principal } = context;
 	for (const tool of tools) {
 		// Tools outside the granted scopes are not offered, so the model never plans around them.
@@ -28,20 +28,15 @@ export function registerMailTools(server: McpServer, context: MailToolContext, t
 			annotations: { title: tool.title, ...tool.annotations },
 			_meta: { securitySchemes: [{ type: "oauth2", scopes: [tool.scope] }] },
 		}, async (args: Record<string, unknown>) => {
-			const started = Date.now();
-			let ok = false;
 			try {
 				const result = await tool.run(context, args);
 				const extra = result instanceof MailToolContentResult ? result : null;
 				const value = extra ? extra.value : result;
 				const content: MailToolContent[] = [{ type: "text", text: JSON.stringify(tool.scope === "mcp:read" ? untrusted(value) : value) }, ...(extra?.blocks ?? [])];
-				ok = true;
 				return { content };
 			} catch (error) {
-				if (!(error instanceof MailToolError)) console.error("MCP tool failed", tool.name, error);
+				if (!(error instanceof MailToolError)) console.error("MCP tool failed", tool.name);
 				return { content: [{ type: "text" as const, text: JSON.stringify({ error: toolErrorMessage(error) }) }], isError: true };
-			} finally {
-				console.info(JSON.stringify({ audit: "mcp", tool: tool.name, userId: principal.user.id, keyId: principal.keyId, mailbox: args.mailbox ?? args.from, ok, ms: Date.now() - started }));
 			}
 		});
 	}

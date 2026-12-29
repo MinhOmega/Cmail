@@ -1,4 +1,5 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import { selectInBatches } from "@/lib/db-params";
 import type { AppDatabase } from "@/db";
 import { domains, mailboxAliases, mailboxes } from "@/db/schema";
 import { CloudflareApiError } from "@/lib/cloudflare-api-error";
@@ -27,15 +28,16 @@ export async function findAddressConflict(db: AppDatabase, domainId: string, loc
 	return null;
 }
 
-export async function getMailboxAliasAddresses(
-	db: AppDatabase,
-	mailboxId: string,
-): Promise<string[]> {
-	const aliases = await db
-		.select({ localPart: mailboxAliases.localPart, hostname: domains.hostname })
+async function listAliases(db: AppDatabase, ids: string[]) {
+	return selectInBatches(ids, (batch) => db
+		.select({ mailboxId: mailboxAliases.mailboxId, localPart: mailboxAliases.localPart, hostname: domains.hostname })
 		.from(mailboxAliases)
 		.innerJoin(domains, eq(mailboxAliases.domainId, domains.id))
-		.where(eq(mailboxAliases.mailboxId, mailboxId));
+		.where(inArray(mailboxAliases.mailboxId, batch)));
+}
+
+export async function getMailboxAliasAddresses(db: AppDatabase, mailboxId: string): Promise<string[]> {
+	const aliases = await listAliases(db, [mailboxId]);
 	return aliases.map((alias) => `${alias.localPart}@${alias.hostname}`.toLowerCase());
 }
 
@@ -43,54 +45,64 @@ export async function getMailboxDomainAddresses(
 	db: AppDatabase,
 	mailbox: MailboxDomainAddressInput,
 ): Promise<string[]> {
-	const [primaryDomain] = await db
-		.select({ hostname: domains.hostname, userId: domains.userId })
-		.from(domains)
-		.where(eq(domains.id, mailbox.domainId))
-		.limit(1);
-	if (!primaryDomain) return [];
+	const addresses = await getMailboxDomainAddressesById(db, [mailbox]);
+	return addresses.get(mailbox.id) ?? [];
+}
 
-	const primaryAddress = `${mailbox.localPart}@${primaryDomain.hostname}`.toLowerCase();
-	const aliasAddresses = await getMailboxAliasAddresses(db, mailbox.id);
-	if (!mailbox.useAllDomains) {
-		return [...new Set([primaryAddress, ...aliasAddresses])];
+/** Share the domain and conflict lookups between all inboxes on the account menu.
+ * Only the supplied mailboxes can appear in the result. Other assignments reserve
+ * their addresses, even if the viewer cannot access those mailboxes.
+ */
+export async function getMailboxDomainAddressesById(db: AppDatabase, inputs: MailboxDomainAddressInput[]) {
+	const [primaryDomains, aliases] = await Promise.all([
+		selectInBatches(inputs.map((item) => item.domainId), (batch) => db
+			.select({ id: domains.id, hostname: domains.hostname, userId: domains.userId })
+			.from(domains).where(inArray(domains.id, batch))),
+		listAliases(db, inputs.map((item) => item.id)),
+	]);
+	const primaryById = new Map(primaryDomains.map((domain) => [domain.id, domain]));
+	const allDomainIds = new Set(inputs.filter((item) => item.useAllDomains).map((item) => item.domainId));
+	const ownerIds = primaryDomains.filter((domain) => allDomainIds.has(domain.id)).map((domain) => domain.userId);
+	const activeDomains = await selectInBatches(ownerIds, (batch) => db
+		.select({ id: domains.id, hostname: domains.hostname, userId: domains.userId })
+		.from(domains).where(and(inArray(domains.userId, batch), eq(domains.status, "active"))));
+	const activeIds = activeDomains.map((domain) => domain.id);
+	const [assignedMailboxes, assignedAliases] = await Promise.all([
+		selectInBatches(activeIds, (batch) => db
+			.select({ mailboxId: mailboxes.id, domainId: mailboxes.domainId, localPart: mailboxes.localPart })
+			.from(mailboxes).where(inArray(mailboxes.domainId, batch))),
+		selectInBatches(activeIds, (batch) => db
+			.select({ mailboxId: mailboxAliases.mailboxId, domainId: mailboxAliases.domainId, localPart: mailboxAliases.localPart })
+			.from(mailboxAliases).where(inArray(mailboxAliases.domainId, batch))),
+	]);
+
+	const assignments = new Map<string, Set<string>>();
+	for (const item of [...assignedMailboxes, ...assignedAliases]) {
+		const key = `${item.domainId}:${normalizeRecipientLocalPart(item.localPart)}`;
+		const ids = assignments.get(key) ?? new Set<string>();
+		ids.add(item.mailboxId);
+		assignments.set(key, ids);
 	}
 
-	const availableDomains = await db
-		.select({ id: domains.id, hostname: domains.hostname })
-		.from(domains)
-		.where(and(eq(domains.userId, primaryDomain.userId), eq(domains.status, "active")));
-	const assignedMailboxes = await db
-		.select({ id: mailboxes.id, domainId: mailboxes.domainId, localPart: mailboxes.localPart })
-		.from(mailboxes);
-	const assignedAliases = await db
-		.select({
-			mailboxId: mailboxAliases.mailboxId,
-			domainId: mailboxAliases.domainId,
-			localPart: mailboxAliases.localPart,
-		})
-		.from(mailboxAliases);
-	const normalizedLocalPart = normalizeRecipientLocalPart(mailbox.localPart);
-	const assignedDomainIds = new Set(
-		[
-			...assignedMailboxes.filter(
-				(item) => item.id !== mailbox.id && normalizeRecipientLocalPart(item.localPart) === normalizedLocalPart,
-			),
-			...assignedAliases.filter(
-				(item) => item.mailboxId !== mailbox.id && normalizeRecipientLocalPart(item.localPart) === normalizedLocalPart,
-			),
-		].map((item) => item.domainId),
-	);
-
-	return [
-		...new Set([
-			primaryAddress,
-			...availableDomains
-				.filter((domain) => domain.id !== mailbox.domainId && !assignedDomainIds.has(domain.id))
-				.map((domain) => `${mailbox.localPart}@${domain.hostname}`.toLowerCase()),
-			...aliasAddresses,
-		]),
-	];
+	const addresses = new Map<string, Set<string>>();
+	for (const mailbox of inputs) {
+		const primary = primaryById.get(mailbox.domainId);
+		if (!primary) continue;
+		const values = new Set([`${mailbox.localPart}@${primary.hostname}`.toLowerCase()]);
+		addresses.set(mailbox.id, values);
+		if (!mailbox.useAllDomains) continue;
+		const local = normalizeRecipientLocalPart(mailbox.localPart);
+		for (const domain of activeDomains) {
+			if (domain.userId !== primary.userId || domain.id === primary.id) continue;
+			const owners = assignments.get(`${domain.id}:${local}`);
+			if (owners && (owners.size > 1 || !owners.has(mailbox.id))) continue;
+			values.add(`${mailbox.localPart}@${domain.hostname}`.toLowerCase());
+		}
+	}
+	for (const alias of aliases) {
+		addresses.get(alias.mailboxId)?.add(`${alias.localPart}@${alias.hostname}`.toLowerCase());
+	}
+	return new Map(Array.from(addresses, ([id, values]) => [id, [...values]]));
 }
 
 export async function ensureMailboxDomainRouting(

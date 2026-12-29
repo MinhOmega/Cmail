@@ -5,7 +5,25 @@ export type McpPrincipal = {
 	source: "key" | "oauth";
 	/** The `api_keys` row behind either one. */
 	keyId: string;
+	connectionName?: string;
 	user: SessionUser;
 	scopes: string[];
 	mailboxIds: string[];
+};
+
+export type McpConnection = {
+	id: string;
+	name: string;
+	source: "key" | "oauth";
+	scopes: string[];
+	mailboxIds: string[];
+	createdAt: string;
+	lastUsedAt: string | null;
+	expiresAt: string | null;
+	status: "active" | "expired" | "pending";
+};
+
+export type McpOverview = {
+	connections: McpConnection[];
+	activity: import("./activity").McpEvent[];
 };

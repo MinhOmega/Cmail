@@ -18,6 +18,7 @@ import {
 	AUTH_SESSION_CHANGED_EVENT,
 	getClientSessionToken,
 } from "@/lib/auth/client";
+import type { AuthSessionChangedDetail } from "@/lib/auth/client-types";
 import { PROFILE_NAME_CHANGED_EVENT } from "@/lib/profile/name-client";
 import { PROFILE_AVATAR_CHANGED_EVENT } from "@/lib/profile/avatar-client";
 import type { ProfileNameChangedDetail } from "@/lib/profile/types";
@@ -44,6 +45,7 @@ type MailboxContextValue = {
 	setSelectedMailbox: (mb: MailboxOption | null) => void;
 	mailboxes: MailboxOption[];
 	isLoading: boolean;
+	refreshMailboxes: () => void;
 };
 
 const MailboxContext = createContext<MailboxContextValue | null>(null);
@@ -59,50 +61,51 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 	const [selectedMailbox, setSelectedMailboxState] = useState<MailboxOption | null>(null);
 	const [isLoading, setIsLoading] = useState(true);
 
+	const [revision, setRevision] = useState(0);
+	const refreshMailboxes = useCallback(() => setRevision((value) => value + 1), []);
+	const selectedId = selectedMailbox?.id;
+
 	useEffect(() => {
 		let cancelled = false;
-		const sessionToken = getClientSessionToken();
-
-		fetchMailboxOptions()
+		const session = getClientSessionToken();
+		const isCurrent = () => !cancelled && session === getClientSessionToken();
+		void fetchMailboxOptions(revision > 0)
 			.then((items) => {
-				if (cancelled || sessionToken !== getClientSessionToken()) return;
+				if (!isCurrent()) return;
 				setMailboxes(items);
-
 				const storedId = localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY);
-				if (storedId) {
-					const found = items.find((mb) => mb.id === storedId);
-					if (found) {
-						setSelectedMailboxState(found);
-						return;
-					}
-				}
-
-				const primary = items.find((mb) => mb.isPrimary) ?? items[0] ?? null;
-				if (primary) {
-					setSelectedMailboxState(primary);
-					localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, primary.id);
-				}
+				setSelectedMailboxState((current) =>
+					items.find((item) => item.id === (current?.id ?? storedId))
+						?? items.find((item) => item.isPrimary)
+						?? items[0] ?? null,
+				);
 			})
-			.catch(() => {})
+			.catch(() => {
+				// Preserve the last known list for this session if a refresh fails.
+			})
 			.finally(() => {
-				if (!cancelled && sessionToken === getClientSessionToken()) setIsLoading(false);
+				if (isCurrent()) setIsLoading(false);
 			});
-
-		return () => {
-			cancelled = true;
-		};
-	}, []);
+		return () => { cancelled = true; };
+	}, [revision]);
 
 	useEffect(() => {
-		function resetMailboxState() {
+		if (isLoading) return;
+		if (selectedId) localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, selectedId);
+		else localStorage.removeItem(SELECTED_MAILBOX_STORAGE_KEY);
+	}, [isLoading, selectedId]);
+
+	useEffect(() => {
+		function resetMailboxState(event: Event) {
 			setMailboxes([]);
 			setSelectedMailboxState(null);
 			setIsLoading(true);
+			if ((event as CustomEvent<AuthSessionChangedDetail>).detail?.authenticated) refreshMailboxes();
 		}
 
 		window.addEventListener(AUTH_SESSION_CHANGED_EVENT, resetMailboxState);
 		return () => window.removeEventListener(AUTH_SESSION_CHANGED_EVENT, resetMailboxState);
-	}, []);
+	}, [refreshMailboxes]);
 
 	useEffect(() => {
 		function updatePersonalMailboxNames(event: Event) {
@@ -147,7 +150,7 @@ export function MailboxProvider({ children }: { children: ReactNode }) {
 	}, []);
 
 	return (
-		<MailboxContext.Provider value={{ selectedMailbox, setSelectedMailbox, mailboxes, isLoading }}>
+		<MailboxContext.Provider value={{ selectedMailbox, setSelectedMailbox, mailboxes, isLoading, refreshMailboxes }}>
 			{children}
 		</MailboxContext.Provider>
 	);

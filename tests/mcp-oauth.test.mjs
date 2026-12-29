@@ -5,6 +5,7 @@ import { applyConfigHeadersToResponse } from "../node_modules/vinext/dist/server
 import { loadApp, sharedMailboxSeed } from "./helpers/real-db.mjs";
 
 const { app, newDatabase } = await loadApp("mcp-oauth", `
+	export { GET as connections, DELETE as disconnect } from "./src/app/api/mcp/connections/route.ts";
 	export { POST as mcp } from "./src/app/mcp/route.ts";
 	export { authenticateMcpRequest } from "./src/lib/mcp/auth.ts";
 	export { authenticateApiKeyValue } from "./src/lib/api/key-auth.ts";
@@ -567,4 +568,120 @@ test("a known assistant can sign in while its metadata cannot be fetched, a stra
 	// The live document replaces the built-in copy as soon as it can be read.
 	const live = { ...blocked, fetch: async () => Response.json({ client_id: codex, client_name: "Codex 2", redirect_uris: ["http://127.0.0.1/new"] }) };
 	assert.equal((await ask(codex, "http://127.0.0.1:1/new", live)).request.client.name, "Codex 2");
+});
+
+const connectionsPath = "/api/mcp/connections";
+const overview = async session => (await app.connections(asUser(session, connectionsPath))).json();
+const disconnect = (session, id) => app.disconnect(asUser(session, connectionsPath + "?id=" + id, { method: "DELETE" }));
+const toolCall = (token, name, args = {}) => app.mcp(post("/mcp", JSON.stringify({
+	jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+}), { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" } }));
+
+test("MCP settings isolate accounts, record safe tool metadata and invalidate OAuth access and refresh", async t => {
+	const grant = await approve(t);
+	const { session, env, sqlite } = grant;
+	const other = await app.createSession(env, "author");
+	const pending = await overview(session);
+	assert.equal(pending.connections[0].status, "pending");
+	const { body } = await exchange(grant);
+	assert.equal((await app.connections(asUser(body.access_token, connectionsPath))).status, 401);
+	const call = await toolCall(body.access_token, "list_mailboxes");
+	assert.equal(call.status, 200);
+	assert.match(await call.text(), /delegate@example.com/);
+	const failure = await toolCall(body.access_token, "list_labels", { mailbox: "sensitive@example.org" });
+	assert.match(await failure.text(), /isError/);
+	env.AGENT_RATE_LIMIT = { limit: async () => ({ success: false }) };
+	assert.equal((await toolCall(body.access_token, "list_mailboxes")).status, 429);
+	delete env.AGENT_RATE_LIMIT;
+	const response = await app.connections(asUser(session, connectionsPath));
+	assert.match(response.headers.get("cache-control"), /no-store/);
+	const { connections, activity } = await response.json();
+	assert.equal(connections.length, 1);
+	const [item] = connections;
+	assert.equal(item.source, "oauth");
+	assert.equal(item.status, "active");
+	assert.deepEqual(item.scopes, ["mcp:read"]);
+	assert.deepEqual(item.mailboxIds, ["mb-delegate"]);
+	assert.ok(item.lastUsedAt && Date.parse(item.expiresAt) > Date.now());
+	assert.deepEqual(activity.map(event => event.status).sort(), ["error", "rate_limited", "success"]);
+	assert.ok(activity.every(event => event.connectionId === item.id && event.durationMs >= 0));
+	assert.equal(activity.find(event => event.status === "success").tool, "list_mailboxes");
+	const saved = JSON.stringify(sqlite.prepare("SELECT metadata FROM audit_logs WHERE action='mcp.activity'").all());
+	for (const secret of [grant.code, body.access_token, body.refresh_token, "sensitive@example.org", "delegate@example.com", "keyHash", "prefix"]) {
+		assert.ok(!(saved + JSON.stringify({ connections, activity })).includes(secret));
+	}
+	assert.deepEqual(await overview(other), { connections: [], activity: [] });
+	assert.equal((await disconnect(other, item.id)).status, 404);
+	assert.equal((await disconnect(body.access_token, item.id)).status, 401);
+	assert.ok(await principal(env, body.access_token));
+	assert.equal((await disconnect(session, item.id)).status, 200);
+	assert.equal(await principal(env, body.access_token), null);
+	assert.equal((await refresh(grant, body.refresh_token)).body.error, "invalid_grant");
+	const after = await overview(session);
+	assert.deepEqual(after.connections, []);
+	assert.ok(after.activity.some(event => event.status === "revoked" && event.connectionId === item.id));
+	assert.equal((await disconnect(session, item.id)).status, 404);
+});
+
+test("MCP status accounts for refresh tokens and expired grants", async t => {
+	const grant = await approve(t);
+	await exchange(grant);
+	grant.sqlite.exec("UPDATE oauth_tokens SET expires_at = 1 WHERE type = 'access'");
+	assert.equal((await overview(grant.session)).connections[0].status, "active");
+	grant.sqlite.exec("UPDATE oauth_tokens SET expires_at = 1 WHERE type = 'refresh'");
+	assert.equal((await overview(grant.session)).connections[0].status, "expired");
+});
+
+test("MCP settings hide other credentials, honor current mailbox permissions and cancel pending approvals", async t => {
+	const { env, session, sqlite } = await setup(t);
+	const created = await app.createMcpKey(asUser(session, "/api/agent/mcp-keys", { method: "POST", body: JSON.stringify({
+		name: "My key", scopes: ["mcp:read", "mcp:request-send"], mailboxIds: ["mb-delegate", "mb-team"],
+	}) }));
+	const { key, id } = await created.json();
+	sqlite.exec(`
+		DELETE FROM mailbox_access WHERE id = 'acc-1';
+		INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('old', 'delegate', 'legacy', 'old', '!', '["read"]', 1);
+		INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, status, created_at) VALUES ('d', 'delegate', 'mb-delegate', 'outbound', 'delegate@example.com', 'test@example.org', 'draft', 1);
+	`);
+	sqlite.prepare("INSERT INTO agent_send_approvals (id, draft_id, mailbox_id, user_id, request_key_id, revision, payload_hash, expires_at, created_at) VALUES ('a','d','mb-delegate','delegate',?,1,'hash',9999999999999,1)").run(id);
+	const { connections } = await overview(session);
+	assert.equal(connections.length, 1);
+	assert.equal(connections[0].source, "key");
+	assert.deepEqual(connections[0].mailboxIds, ["mb-delegate"]);
+	assert.ok(!JSON.stringify(connections).includes(key.slice(0, 12)));
+	assert.equal((await disconnect(session, "old")).status, 404);
+	assert.equal((await disconnect(await app.createSession(env, "admin"), id)).status, 404);
+	assert.ok(await principal(env, key));
+	assert.equal((await disconnect(session, id)).status, 200);
+	assert.equal(await principal(env, key), null);
+	assert.equal(sqlite.prepare("SELECT status FROM agent_send_approvals WHERE id='a'").get().status, "cancelled");
+	assert.equal((await overview(session)).activity[0].source, "key");
+});
+
+test("MCP history shows only the latest 100 events and strips unexpected fields", async t => {
+	const { session, sqlite } = await setup(t);
+	const add = sqlite.prepare("INSERT INTO audit_logs (id, actor_user_id, action, metadata, created_at) VALUES (?, 'delegate', 'mcp.activity', ?, ?)");
+	for (let index = 1; index <= 101; index++) {
+		add.run("event-" + index, JSON.stringify({
+			connectionId: "old", name: "Archived", source: "oauth", tool: "list_mailboxes", status: "success",
+			durationMs: 5, secret: "must not be returned",
+		}), index);
+	}
+	const { activity } = await overview(session);
+	assert.equal(activity.length, 100);
+	assert.equal(activity[0].id, "event-101");
+	assert.equal(activity.at(-1).id, "event-2");
+	assert.ok(activity.every(event => !("secret" in event)));
+});
+
+test("only a primary administrator sees and can revoke their own administrative MCP keys", async t => {
+	const { env, sqlite } = await setup(t);
+	sqlite.exec(`INSERT INTO api_keys (id, kind, user_id, name, prefix, key_hash, scopes, created_at)
+		VALUES ('management', 'mcp', 'admin', 'Manage accounts', 'prefix', '!', '["accounts"]', 1)`);
+	const session = await app.createSession(env, "admin");
+	assert.deepEqual((await overview(session)).connections, []);
+	assert.equal((await disconnect(session, "management")).status, 404);
+	sqlite.exec("UPDATE users SET is_primary_admin = 1 WHERE id = 'admin'");
+	assert.deepEqual((await overview(session)).connections[0].scopes, ["accounts"]);
+	assert.equal((await disconnect(session, "management")).status, 200);
 });

@@ -18,8 +18,9 @@ import {
 } from "./message-realtime-utils";
 
 export function useMessagePolling(): MessageRealtimeState {
-	const [notification, setNotification] = useState<NewMessageEvent | null>(null);
-	const dismissNotification = useCallback(() => setNotification(null), []);
+	const [pending, setPending] = useState<NewMessageEvent[]>([]);
+	const notification = pending[0] ?? null;
+	const dismissNotification = useCallback(() => setPending((items) => items.slice(1)), []);
 
 	useEffect(() => {
 		let socket: WebSocket | null = null;
@@ -66,6 +67,7 @@ export function useMessagePolling(): MessageRealtimeState {
 		}
 
 		function handleNotification(payload: string, fromSocket: boolean) {
+			if (stopped || !sessionToken || sessionToken !== getClientSessionToken()) return;
 			try {
 				const parsed = JSON.parse(payload) as { type?: string; revision?: string; changed?: boolean; draftId?: string; mailboxId?: string };
 				if (parsed.type === "revision" && typeof parsed.revision === "string") {
@@ -86,7 +88,9 @@ export function useMessagePolling(): MessageRealtimeState {
 			const event = parseNewMessageEvent(payload);
 			if (!event) return;
 			dispatchMessagesChanged();
-			setNotification(event);
+			// Preserve short bursts across inboxes. The bell can still show older unread mail.
+			setPending((items) => items.some((item) => item.messageId === event.messageId)
+				? items : [...items.slice(-4), event]);
 			if (fromSocket) {
 				void showBrowserNewMessageNotification(event);
 				channel?.postMessage({ type: "notification", payload } satisfies RealtimeChannelMessage);
@@ -153,6 +157,7 @@ export function useMessagePolling(): MessageRealtimeState {
 			sessionToken = getClientSessionToken();
 			if (socket) {
 				socket.onclose = null;
+				socket.onmessage = null;
 				socket.close(1000, "Session changed");
 				socket = null;
 			}
@@ -163,7 +168,7 @@ export function useMessagePolling(): MessageRealtimeState {
 			leader = false;
 			reconnectAttempt = 0;
 			revision = null;
-			setNotification(null);
+			setPending([]);
 			requestLeadership();
 		}
 
@@ -229,9 +234,9 @@ export function useMessagePolling(): MessageRealtimeState {
 
 	useEffect(() => {
 		if (!notification) return;
-		const timer = window.setTimeout(() => setNotification(null), 8_000);
+		const timer = window.setTimeout(dismissNotification, 8_000);
 		return () => window.clearTimeout(timer);
-	}, [notification]);
+	}, [notification, dismissNotification]);
 
 	return { notification, dismissNotification };
 }

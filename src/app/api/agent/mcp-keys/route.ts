@@ -1,7 +1,8 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { agentSendApprovals, apiKeys, mcpKeyMailboxes } from "@/db/schema";
+import { revokeMcpConnection } from "@/lib/mcp/connections";
+import { apiKeys, mcpKeyMailboxes } from "@/db/schema";
 import { getEnv } from "@/lib/cloudflare";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { generateApiKey, parseScopes, scopesToJson } from "@/lib/api-keys";
@@ -50,9 +51,6 @@ export async function DELETE(request: Request) {
 	if (!hasValidSessionMutationOrigin(request)) return Response.json({ error: "Invalid origin" }, { status: 403 });
 	const id = new URL(request.url).searchParams.get("id");
 	if (!id) return Response.json({ error: "Key required" }, { status: 400 });
-	const [owned] = await getDb(env).select({ id: apiKeys.id }).from(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.userId, user.id), eq(apiKeys.kind, "mcp"))).limit(1);
-	if (!owned) return Response.json({ error: "Key not found" }, { status: 404 });
-	await getDb(env).update(agentSendApprovals).set({ status: "cancelled" }).where(and(eq(agentSendApprovals.requestKeyId, id), eq(agentSendApprovals.status, "pending")));
-	await getDb(env).delete(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.userId, user.id), eq(apiKeys.kind, "mcp")));
+	if (!await revokeMcpConnection(env, user, id, "mcp")) return Response.json({ error: "Key not found" }, { status: 404 });
 	return Response.json({ ok: true });
 }

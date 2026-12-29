@@ -1,5 +1,7 @@
 import type { NewMessageEvent } from "./message-realtime-types";
 import { hasActivePushSubscription } from "@/lib/push/client";
+import { getClientSessionToken } from "@/lib/auth/client";
+import { messageNotificationContent } from "@/lib/realtime/message-notification";
 
 export const REALTIME_FALLBACK_INTERVAL_MS = 60_000;
 export const REALTIME_HEARTBEAT_INTERVAL_MS = 25_000;
@@ -43,6 +45,9 @@ export function parseNewMessageEvent(value: string): NewMessageEvent | null {
 			type: "new_message",
 			messageId: payload.messageId,
 			mailboxId: payload.mailboxId,
+			mailboxAddress: typeof payload.mailboxAddress === "string" ? payload.mailboxAddress : undefined,
+			mailboxName: typeof payload.mailboxName === "string" ? payload.mailboxName : null,
+			deliveredAddress: typeof payload.deliveredAddress === "string" ? payload.deliveredAddress : undefined,
 			from: payload.from,
 			fromName: typeof payload.fromName === "string" ? payload.fromName : null,
 			subject: typeof payload.subject === "string" ? payload.subject : null,
@@ -61,17 +66,19 @@ export async function showBrowserNewMessageNotification(event: NewMessageEvent):
 	) {
 		return;
 	}
-	if (await hasActivePushSubscription().catch(() => false)) return;
+	const token = getClientSessionToken();
+	if (!token || await hasActivePushSubscription().catch(() => false) || token !== getClientSessionToken()) return;
 
 	try {
-		const notification = new Notification(event.subject || "New email", {
-			body: `From ${event.fromName ?? event.from}`,
+		const content = messageNotificationContent(event);
+		const notification = new Notification(content.title, {
+			body: content.body,
 			icon: "/icon-96.png",
-			tag: event.messageId,
+			tag: content.tag,
 		});
 		notification.onclick = () => {
 			window.focus();
-			window.location.assign(`/inbox/${event.messageId}`);
+			window.location.assign(content.url);
 			notification.close();
 		};
 	} catch {

@@ -33,15 +33,18 @@ export function clearMailboxClientState() {
 
 export async function fetchMailboxOptions(force = false): Promise<MailboxOption[]> {
 	const sessionToken = getClientSessionToken();
+	if (mailboxesRequest && mailboxesRequestSessionToken === sessionToken) return mailboxesRequest;
 	if (!force && mailboxesCache && mailboxesCacheSessionToken === sessionToken) return mailboxesCache;
-	if (!force && mailboxesRequest && mailboxesRequestSessionToken === sessionToken) return mailboxesRequest;
 
 	const requestGeneration = cacheGeneration;
 	mailboxesRequestSessionToken = sessionToken;
-	mailboxesRequest = authFetch("/api/mailboxes")
-		.then((res) => res.json())
+	mailboxesRequest = authFetch("/api/mailboxes", { cache: "no-store" })
+		.then(async (res) => {
+			if (!res.ok) throw new Error("Could not load mailboxes");
+			return await res.json() as { mailboxes: MailboxOption[] };
+		})
 		.then((data) => {
-			const items = ((data as { mailboxes?: MailboxOption[] }).mailboxes ?? []).map((m) => ({
+			const items = data.mailboxes.map((m) => ({
 				id: m.id,
 				domainId: m.domainId,
 				localPart: m.localPart,
